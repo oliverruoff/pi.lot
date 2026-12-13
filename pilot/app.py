@@ -1091,14 +1091,16 @@ class PilotApp:
                 break
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
+                chat_id = self.main_chat_id
                 if "recipient" in data:
                     chat_id = self.contacts.chat_id(str(data["recipient"]))
                     # Do not redirect queued messages if a contact name is reused.
                     if chat_id != data["chat_id"]:
                         raise ValueError("Contact registration changed; message was not sent.")
-                    await self.app.bot.send_message(chat_id, data["text"])
-                    path.unlink(missing_ok=True)
-                    continue
+                    if "path" not in data:
+                        await self.app.bot.send_message(chat_id, data["text"])
+                        path.unlink(missing_ok=True)
+                        continue
                 file_path = Path(str(data.get("path") or ""))
                 if not file_path.is_file():
                     raise ValueError(f"not a file: {file_path}")
@@ -1106,7 +1108,7 @@ class PilotApp:
                 caption = str(data.get("caption") or "")[:1024] or None
                 with file_path.open("rb") as f:
                     await self.app.bot.send_document(
-                        self.main_chat_id,
+                        chat_id,
                         document=f,
                         filename=file_path.name,
                         caption=caption,
