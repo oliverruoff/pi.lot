@@ -36,7 +36,7 @@ from .contacts import Contacts
 from .models import ReplyHandle, WorkItem
 from .pi_rpc import PiRPC
 from .restore_restart import watch_restore_requests
-from .session_info import DEFAULT_SESSION_TITLE, read_session_info
+from .session_info import DEFAULT_SESSION_TITLE, read_session_info, shorten_title
 from .telegram_format import chunks, escape_markdown_v2, format_for_telegram
 from .usage_limits import is_usage_limit, seconds_to_retry
 from .workers import SessionWorkers
@@ -793,7 +793,7 @@ class PilotApp:
 
         if self.active_session_no and (item.cronjob_id or self.inject_behavior_next) and not self._active_session_has_messages():
             first = item.prompt.strip().partition("\n")[0]
-            self.titles[self.active_session_no] = first[:57] + "..." if len(first) > 60 else first
+            self.titles[self.active_session_no] = shorten_title(first)
         prompt = self._build_prompt(item)
 
         if self.main_chat_id and self.app:

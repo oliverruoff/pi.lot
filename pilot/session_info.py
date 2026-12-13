@@ -8,6 +8,13 @@ from pathlib import Path
 
 
 DEFAULT_SESSION_TITLE = "Untitled"
+MAX_TITLE_LENGTH = 25
+
+
+def shorten_title(title: str) -> str:
+    if len(title) <= MAX_TITLE_LENGTH:
+        return title
+    return title[:MAX_TITLE_LENGTH - 1] + "…"
 
 
 def read_session_info(path: str) -> tuple[str, str]:
@@ -41,7 +48,7 @@ def read_session_info(path: str) -> tuple[str, str]:
             if "User prompt:" in text:
                 text = text.split("User prompt:", 1)[1].strip()
             first_line = text.split("\n", 1)[0]
-            title = first_line[:57] + "..." if len(first_line) > 60 else first_line
+            title = shorten_title(first_line)
             break
         if title != DEFAULT_SESSION_TITLE:
             break

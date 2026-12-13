@@ -2,7 +2,12 @@
 
 import json
 
-from pilot.session_info import read_session_info
+from pilot.session_info import read_session_info, shorten_title
+
+
+def test_title_limit_includes_ellipsis():
+    assert shorten_title("a" * 25) == "a" * 25
+    assert shorten_title("a" * 26) == "a" * 24 + "…"
 
 
 def test_reads_first_user_prompt_and_last_message_time(tmp_path):
