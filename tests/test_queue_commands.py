@@ -66,7 +66,7 @@ def app(cfg):
 async def test_context_uses_current_window(app, command):
     app.pi.send = AsyncMock(return_value={'data': {'contextUsage': {'tokens': 12589, 'contextWindow': 1024000}}})
     await app._handle_pilot_command(command, app.app)
-    app.app.bot.send_message.assert_awaited_once_with(12345, '12.589 / 1.024.000 tokens')
+    app.app.bot.send_message.assert_awaited_once_with(12345, '[ 1 : Untitled ]\n\n12.589 / 1.024.000 tokens')
 
 
 @pytest.mark.asyncio
@@ -105,7 +105,7 @@ async def test_busy_app_reports_new_queue_item(app):
 
     assert (await app.queue.get()).prompt == "Queued prompt"
     app.queue.task_done()
-    context.bot.send_message.assert_awaited_once_with(12345, "Queued (1 pending).")
+    context.bot.send_message.assert_awaited_once_with(12345, "[ 1 : Untitled ]\n\nQueued (1 pending).")
 
 
 @pytest.mark.asyncio
@@ -144,7 +144,7 @@ async def test_new_reports_the_session_id(app):
 
     app.app.bot.send_message.assert_awaited_once_with(
         12345,
-        "Session ID: 1\n\nStarted a new pi session.",
+        "[ 1 : Untitled ]\n\nStarted a new pi session.",
     )
 
 
@@ -214,9 +214,16 @@ async def test_new_without_pending_ui_does_not_abort_current_run(app):
     app.queue.task_done()
 
 
+def test_split_replies_repeat_escaped_header(app):
+    app.titles[1] = "A_B"
+    parts, _ = app._format_parts("x" * 5000)
+    assert len(parts) == 2
+    assert all(part.startswith(r"\[ 1 : A\_B \]") and len(part) <= 4096 for part in parts)
+
+
 def test_startup_message_reports_the_current_session_id(app):
     assert app._session_message("pi.lot started.", app.active_session_no) == (
-        "Session ID: 1\n\npi.lot started."
+        "[ 1 : Untitled ]\n\npi.lot started."
     )
 
 
@@ -225,11 +232,12 @@ async def test_cronjob_final_answer_starts_with_its_session_id(app):
     cron_session_path = str(Path(app.cfg.data_dir) / "cron.jsonl")
     app.pi.get_state = AsyncMock(return_value={"sessionFile": cron_session_path})
     app.current_text = "Cron result"
-    app.send_final_reply = AsyncMock()
+    app._is_markdown_v2 = lambda: False
 
     await app._do_prompt(WorkItem("Run report", cronjob_id="daily"), previous_active=1)
 
-    app.send_final_reply.assert_awaited_once_with("Session ID: 2\n\nCron result")
+    assert app.app.bot.send_message.call_args.args[1] == "[ 2 : Run report ]\n\nCron result"
+    assert app.active_session_no == 1
 
 
 @pytest.mark.asyncio

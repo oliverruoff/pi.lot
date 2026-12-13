@@ -118,6 +118,8 @@ def test_my_commands_lists_all_pilot_commands():
         "behavior",
         "behavior_change",
         "stop",
+        "context",
+        "steer",
         "adduser",
         "users",
         "removeuser",

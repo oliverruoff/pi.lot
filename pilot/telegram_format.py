@@ -322,8 +322,8 @@ def chunks(text: str, limit: int = MAX_MESSAGE_LEN) -> list[str]:
     return out
 
 
-def format_for_telegram(text: str, markdown_v2: bool = True) -> list[str]:
+def format_for_telegram(text: str, markdown_v2: bool = True, limit: int = MAX_MESSAGE_LEN) -> list[str]:
     if markdown_v2:
         # Convert before chunking because escaping/conversion changes size.
         text = markdown_to_telegram_markdown_v2(text)
-    return chunks(text)
+    return chunks(text, limit)

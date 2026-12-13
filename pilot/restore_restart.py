@@ -31,6 +31,7 @@ async def watch_restore_requests(pilot: PilotApp) -> None:
             request_file.unlink()
             await pilot.pi.restart()
             pilot.sessions.clear()
+            pilot.titles.clear()
             pilot.active_session_no = None
             pilot._load_sessions_at_startup()
             await pilot._remember_current_session()
@@ -39,14 +40,14 @@ async def watch_restore_requests(pilot: PilotApp) -> None:
             _sync_cronjobs()
             if pilot.main_chat_id is not None and pilot.app:
                 restored = ", ".join(request.get("restored", [])) or "available components"
-                await pilot.app.bot.send_message(
-                    pilot.main_chat_id,
+                await pilot._send(
+                    pilot.app.bot,
                     f"Restore applied and pi restarted. Restored: {restored}.",
                 )
         except Exception as exc:
             log.exception("deferred pi restart after restore failed")
             if pilot.main_chat_id is not None and pilot.app:
-                await pilot.app.bot.send_message(pilot.main_chat_id, f"Restore restart error: {exc}")
+                await pilot._send(pilot.app.bot, f"Restore restart error: {exc}")
 
 
 def _sync_cronjobs() -> None:

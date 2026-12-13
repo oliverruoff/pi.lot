@@ -247,7 +247,7 @@ async def test_triggered_reset_sends_session_message(app):
 
     app.app.bot.send_message.assert_awaited_once_with(
         12345,
-        "Session ID: 1\n\nStarted a new pi session.",
+        "[ 1 : Untitled ]\n\nStarted a new pi session.",
     )
 
 
