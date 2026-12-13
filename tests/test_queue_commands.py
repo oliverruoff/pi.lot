@@ -81,6 +81,22 @@ async def test_steer_only_during_streaming(app):
     assert app.queue.empty()
 
 
+@pytest.mark.asyncio
+async def test_btw_runs_while_busy_without_switching(app):
+    app.busy = True
+    app.current_text = "foreground"
+    with patch("pilot.app.PiRPC", autospec=True) as rpc:
+        pi = rpc.return_value
+        pi.get_state.return_value = {"sessionFile": "background.jsonl"}
+        await app._handle_pilot_command("/btw weather", app.app)
+        await asyncio.gather(*app.workers.tasks)
+        assert pi.prompt_and_wait.call_args.args[0].endswith("User prompt:\nweather")
+        pi.stop.assert_awaited_once()
+    assert app.workers.active is app and app.workers.live == {app}
+    assert app.current_text == "foreground" and app.queue.empty()
+    assert "2 : weather" in app.app.bot.send_message.call_args.args[1]
+
+
 async def _drain_queue(app: PilotApp, worker_task: asyncio.Task, timeout: float = 5.0):
     """Poll until the queue is empty and worker is idle, then cancel the worker."""
     deadline = asyncio.get_running_loop().time() + timeout

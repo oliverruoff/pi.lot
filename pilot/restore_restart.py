@@ -24,7 +24,8 @@ async def watch_restore_requests(pilot: PilotApp) -> None:
     request_file = Path(pilot.cfg.data_dir) / "restart_requested.json"
     while True:
         await asyncio.sleep(POLL_INTERVAL)
-        if pilot.busy or not request_file.is_file():
+        pilot = pilot.workers.active
+        if len(pilot.workers.live) > 1 or pilot.busy or not request_file.is_file():
             continue
         try:
             request = json.loads(request_file.read_text(encoding="utf-8"))

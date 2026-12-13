@@ -38,6 +38,7 @@ from .pi_rpc import PiRPC
 from .restore_restart import watch_restore_requests
 from .session_info import DEFAULT_SESSION_TITLE, read_session_info
 from .telegram_format import chunks, escape_markdown_v2, format_for_telegram
+from .workers import SessionWorkers
 
 log = logging.getLogger(__name__)
 
@@ -58,6 +59,7 @@ HELP_TEXT = """pi.lot commands:
 /model [provider/model-id] - Select model
 /thinking [level] - Show/select supported thinking level
 /new - New pi session
+/btw <text> - Run in a separate session without switching
 /sessions - List known sessions
 /session <id> (alias /s) - Switch to session
 /context (alias /c) - Show context tokens used / available window
@@ -94,6 +96,7 @@ _MY_COMMANDS = [
     BotCommand("model", "Select model: /model provider/model-id"),
     BotCommand("thinking", "Select thinking level: /thinking low"),
     BotCommand("new", "Start a new pi session"),
+    BotCommand("btw", "Ask in a background session: /btw <text>"),
     BotCommand("sessions", "List known sessions"),
     BotCommand("session", "Switch session: /session <id> or /s <id>"),
     BotCommand("context", "Show context token usage (alias: /c)"),
@@ -121,12 +124,7 @@ _SESSION_TIMEOUT_CHECK_INTERVAL = 30.0
 # ---------------------------------------------------------------------------
 
 class PilotApp:
-    """Bridge one authorized Telegram user to one pi RPC process.
-
-    Telegram updates add work to ``queue``. The single worker consumes that
-    queue in order, while pi events update the current Telegram reply. Keeping
-    one worker makes prompts and session commands deterministic.
-    """
+    """One sequential queue, pi process and reply stream per live session."""
 
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
@@ -136,7 +134,8 @@ class PilotApp:
         self.pi = PiRPC(cfg.pi_command, cfg.pi_args, cfg.workdir, self.on_pi_event)
         self.app: Application | None = None
 
-        self.queue: asyncio.Queue[WorkItem] = asyncio.Queue()
+        self.workers = SessionWorkers(self)
+        self.queue: asyncio.Queue[WorkItem | None] = asyncio.Queue()
         self.busy = False
         self.typing_task: asyncio.Task[None] | None = None
 
@@ -195,7 +194,7 @@ class PilotApp:
         self.app.add_handler(MessageHandler(filters.ALL, self.on_update))
         self.app.add_handler(CallbackQueryHandler(self.on_callback_query))
 
-        asyncio.create_task(self.worker())
+        self.workers.run(self)
         asyncio.create_task(self.prompt_inbox_watcher())
         asyncio.create_task(self.telegram_file_outbox_watcher())
         asyncio.create_task(self.session_timeout_watcher())
@@ -224,6 +223,8 @@ class PilotApp:
     # ------------------------------------------------------------------
 
     async def on_update(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        if self.workers.active is not self:
+            return await self.workers.active.on_update(update, context)
         if not update.effective_user or not update.effective_chat:
             return
 
@@ -366,6 +367,13 @@ class PilotApp:
             await self._send_help(context)
             return True
 
+        if cmd == "/btw":
+            if not arg:
+                await self._send(context.bot, "Usage: /btw <text>")
+            else:
+                await self._start_parallel(arg, context)
+            return True
+
         if cmd == "/new":
             if await self._cancel_pending_ui():
                 await self._abort_for_new_session()
@@ -413,6 +421,19 @@ class PilotApp:
         # Unknown slash command – forward to pi.
         return False
 
+    async def _start_parallel(self, prompt: str, context: ContextTypes.DEFAULT_TYPE) -> None:
+        # Only the original app polls Telegram and watches the inboxes.
+        worker = PilotApp(self.cfg)
+        worker.app = self.app
+        worker.main_chat_id, worker.main_user_id = self.main_chat_id, self.main_user_id
+        worker.workers = self.workers
+        worker.sessions, worker.titles = self.sessions, self.titles
+        worker.contacts = self.contacts
+        try:
+            await self.workers.start(worker, prompt)
+        except Exception as error:
+            await self._send(context.bot, f"Could not start session: {error}")
+
     async def _send_help(self, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Send the help text plus a button row for the no-arg slash commands."""
         buttons = [
@@ -438,7 +459,10 @@ class PilotApp:
 
         data = (query.data or "").strip()
         if data.startswith("ui:"):
-            await self._answer_pending_ui_callback(update, context, data)
+            for worker in self.workers.live:
+                if worker.pending_ui and data.startswith(f"ui:{worker.pending_ui.get('id')}:"):
+                    await worker._answer_pending_ui_callback(update, context, data)
+                    break
             return
         if not data.startswith("cmd:"):
             return
@@ -452,7 +476,7 @@ class PilotApp:
 
         # Reuse the existing slash-command dispatcher. A trailing space mimics
         # the message-format used by MessageHandler updates.
-        await self._handle_pilot_command(cmd + " ", context)
+        await self.workers.active._handle_pilot_command(cmd + " ", context)
 
     async def _enqueue_command(self, command: str, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self._enqueue_work(WorkItem("", command=command), context)
@@ -480,6 +504,12 @@ class PilotApp:
         no_str = arg.strip()
         if not no_str.isdigit() or int(no_str) not in self.sessions:
             await self._send(context.bot, "Usage: /session <id>")
+            return
+
+        live = self.workers.find(int(no_str))
+        if live and live is not self:
+            self.workers.select(live)
+            await live._send(context.bot, f"Switched to session {no_str}.")
             return
 
         item = WorkItem("", command="/session", session_no=int(no_str))
@@ -603,7 +633,7 @@ class PilotApp:
         while True:
             await asyncio.sleep(_SESSION_TIMEOUT_CHECK_INTERVAL)
             try:
-                await self._maybe_start_idle_session()
+                await self.workers.active._maybe_start_idle_session()
             except Exception:
                 log.exception("failed to auto-start a new session after inactivity")
 
@@ -649,8 +679,11 @@ class PilotApp:
 
     async def worker(self) -> None:
         """Process prompts and local commands one at a time, in queue order."""
-        while True:
+        while self.workers.active is self or not self.queue.empty():
             item = await self.queue.get()
+            if item is None:
+                self.queue.task_done()
+                continue
             self.busy = True
             self.typing_task = asyncio.create_task(self._typing_loop())
 
@@ -1080,7 +1113,7 @@ class PilotApp:
         self.telegram_file_outbox_dir.mkdir(parents=True, exist_ok=True)
         while True:
             try:
-                await self._process_telegram_file_outbox()
+                await self.workers.active._process_telegram_file_outbox()
             except Exception:
                 log.exception("telegram file outbox watcher failed")
             await asyncio.sleep(_FILE_OUTBOX_INTERVAL)
@@ -1135,7 +1168,7 @@ class PilotApp:
         self.prompt_inbox_dir.mkdir(parents=True, exist_ok=True)
         while True:
             try:
-                await self._process_prompt_inbox()
+                await self.workers.active._process_prompt_inbox()
             except Exception:
                 log.exception("prompt inbox watcher failed")
             await asyncio.sleep(_PROMPT_INBOX_INTERVAL)
