@@ -60,6 +60,7 @@ HELP_TEXT = """pi.lot commands:
 /thinking [level] - Show/select supported thinking level
 /new - New pi session
 /btw <text> - Run in a separate session without switching
+/async - Keep working in the background and open a fresh session
 /sessions - List known sessions
 /session <id> (alias /s) - Switch to session
 /context (alias /c) - Show context tokens used / available window
@@ -96,6 +97,7 @@ _MY_COMMANDS = [
     BotCommand("model", "Select model: /model provider/model-id"),
     BotCommand("thinking", "Select thinking level: /thinking low"),
     BotCommand("new", "Start a new pi session"),
+    BotCommand("async", "Keep this run going and switch to a new session"),
     BotCommand("btw", "Ask in a background session: /btw <text>"),
     BotCommand("sessions", "List known sessions"),
     BotCommand("session", "Switch session: /session <id> or /s <id>"),
@@ -223,8 +225,12 @@ class PilotApp:
     # ------------------------------------------------------------------
 
     async def on_update(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if self.workers.active is not self:
-            return await self.workers.active.on_update(update, context)
+        # A prompt sent immediately after /async belongs to the new worker.
+        async with self.workers.switching:
+            worker = self.workers.active
+        await worker._handle_update(update, context)
+
+    async def _handle_update(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_user or not update.effective_chat:
             return
 
@@ -367,6 +373,11 @@ class PilotApp:
             await self._send_help(context)
             return True
 
+        if cmd == "/async":
+            async with self.workers.switching:
+                await self._start_parallel("", context)
+            return True
+
         if cmd == "/btw":
             if not arg:
                 await self._send(context.bot, "Usage: /btw <text>")
@@ -433,6 +444,9 @@ class PilotApp:
             await self.workers.start(worker, prompt)
         except Exception as error:
             await self._send(context.bot, f"Could not start session: {error}")
+            return
+        if not prompt:
+            await worker._send(context.bot, "Started a new pi session.")
 
     async def _send_help(self, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Send the help text plus a button row for the no-arg slash commands."""
@@ -507,7 +521,7 @@ class PilotApp:
             return
 
         live = self.workers.find(int(no_str))
-        if live and live is not self:
+        if live:
             self.workers.select(live)
             await live._send(context.bot, f"Switched to session {no_str}.")
             return
@@ -1186,7 +1200,7 @@ class PilotApp:
                 source_id = str(data.get("id") or "") or None
                 is_cronjob = data.get("source") == "cronjobs-skill"
                 if is_cronjob:
-                    # A pending extension UI request keeps the single worker
+                    # A pending extension UI request keeps this worker
                     # inside prompt_and_wait. Cancel it so scheduled work can
                     # advance instead of waiting indefinitely for Telegram.
                     await self._cancel_pending_ui()

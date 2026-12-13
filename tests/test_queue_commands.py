@@ -35,6 +35,7 @@ def app(cfg):
         app = PilotApp(cfg)
         # Mock pi RPC
         app.pi = MagicMock()
+        app.pi.stop = AsyncMock()
         app.pi.new_session = AsyncMock()
         app.pi.switch_session = AsyncMock()
         app.pi.get_state = AsyncMock(
@@ -95,6 +96,54 @@ async def test_btw_runs_while_busy_without_switching(app):
     assert app.workers.active is app and app.workers.live == {app}
     assert app.current_text == "foreground" and app.queue.empty()
     assert "2 : weather" in app.app.bot.send_message.call_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_async_keeps_running_and_switch_back_queues_in_original_session(app):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def hold(*args, **kwargs):
+        started.set()
+        await release.wait()
+
+    app.main_user_id = 12345
+    app.pi.prompt_and_wait.side_effect = hold
+    app.workers.run(app)
+    update = MagicMock()
+    update.effective_chat.type = "private"
+    update.effective_chat.id = update.effective_user.id = 12345
+    update.effective_message.document = update.effective_message.effective_attachment = None
+    update.effective_message.photo = []
+
+    async def send(text):
+        update.effective_message.text = text
+        await app.on_update(update, app.app)
+
+    try:
+        await send("first")
+        await asyncio.wait_for(started.wait(), 1)
+        with patch("pilot.app.PiRPC", autospec=True) as rpc:
+            pi = rpc.return_value
+            pi.get_state.return_value = {"sessionFile": "second.jsonl"}
+            await send("/async")
+            second = app.workers.active
+            assert second.active_session_no == 2
+            await send("second")
+            await asyncio.wait_for(second.queue.join(), 1)
+            pi.prompt_and_wait.assert_awaited_once()
+            assert app.busy
+            await send("/s 1")
+            await send("third")
+            assert app.workers.active is app and app.queue.qsize() == 1
+            release.set()
+            await asyncio.wait_for(app.queue.join(), 1)
+            assert app.pi.prompt_and_wait.await_count == 2
+            pi.stop.assert_awaited_once()
+    finally:
+        tasks = list(app.workers.tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _drain_queue(app: PilotApp, worker_task: asyncio.Task, timeout: float = 5.0):

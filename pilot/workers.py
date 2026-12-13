@@ -15,6 +15,7 @@ class SessionWorkers:
     def __init__(self, initial: PilotApp):
         self.active = initial
         self.live = {initial}
+        self.switching = asyncio.Lock()
         self.tasks: set[asyncio.Task] = set()
 
     def find(self, number: int) -> PilotApp | None:

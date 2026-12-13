@@ -121,6 +121,7 @@ def test_my_commands_lists_all_pilot_commands():
         "behavior_change",
         "stop",
         "btw",
+        "async",
         "context",
         "steer",
         "adduser",
