@@ -69,6 +69,18 @@ async def test_context_uses_current_window(app, command):
     app.app.bot.send_message.assert_awaited_once_with(12345, '12.589 / 1.024.000 tokens')
 
 
+@pytest.mark.asyncio
+async def test_steer_only_during_streaming(app):
+    app.pi.send = AsyncMock(return_value={"success": True})
+    app.busy = True
+    await app._handle_pilot_command("/steer ignored", app.app)
+    app.pi.send.assert_not_awaited()
+    app.pi.get_state.return_value = {"isStreaming": True}
+    await app._handle_pilot_command("/steer now", app.app)
+    app.pi.send.assert_awaited_once_with({"type": "steer", "message": "now"})
+    assert app.queue.empty()
+
+
 async def _drain_queue(app: PilotApp, worker_task: asyncio.Task, timeout: float = 5.0):
     """Poll until the queue is empty and worker is idle, then cancel the worker."""
     deadline = asyncio.get_running_loop().time() + timeout

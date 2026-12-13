@@ -63,6 +63,7 @@ HELP_TEXT = """pi.lot commands:
 /context (alias /c) - Show context tokens used / available window
 /behavior - Show current behavior prompt
 /behavior_change <string> - Change behavior prompt
+/steer <text> - Redirect a running prompt at the next opportunity
 /stop - Abort current pi run and clear queued prompts
 /adduser <name> - Create a single-use invitation (valid for 24 hours)
 /users - List contacts and pending invitations
@@ -98,6 +99,7 @@ _MY_COMMANDS = [
     BotCommand("context", "Show context token usage (alias: /c)"),
     BotCommand("behavior", "Show the current behavior prompt"),
     BotCommand("behavior_change", "Change the behavior prompt: /behavior_change <text>"),
+    BotCommand("steer", "Redirect a running prompt: /steer <text>"),
     BotCommand("stop", "Abort the current run and clear the queue"),
     BotCommand("adduser", "Invite a recipient: /adduser <name>"),
     BotCommand("users", "List contacts and invitations"),
@@ -394,6 +396,13 @@ class PilotApp:
 
         if cmd == "/behavior_change":
             await self._change_behavior(arg, context)
+            return True
+
+        if cmd == "/steer":
+            if arg and self.busy and (await self.pi.get_state()).get("isStreaming"):
+                result = await self.pi.send({"type": "steer", "message": arg})
+                if result and not result.get("success"):
+                    await context.bot.send_message(chat_id, result.get("error", "Steering failed."))
             return True
 
         if cmd == "/stop":
