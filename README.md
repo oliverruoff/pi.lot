@@ -52,13 +52,32 @@ The small modules around that flow each have one job:
 | Module | Responsibility |
 |--------|----------------|
 | `pilot/__main__.py` | Starts the application for `python -m pilot` |
-| `pilot/app.py` | Coordinates Telegram, pi, sessions, and files |
+| `pilot/app.py` | Wires components together and routes Telegram updates |
+| `pilot/commands.py` | Defines slash commands, aliases, help, buttons and menu entries |
+| `pilot/queue.py` | Runs prompts and session changes in order, handles stop and retries |
+| `pilot/sessions.py` | Lists, switches and remembers sessions; handles idle timeouts |
+| `pilot/events.py` | Translates pi events into reply updates |
+| `pilot/replies.py` | Owns the current reply, typing indicator, Telegram edits and final delivery |
+| `pilot/extension_ui.py` | Handles interactive questions and callbacks |
+| `pilot/inbox.py`, `pilot/outbox.py` | Read scheduled prompts and deliver queued Telegram messages |
+| `pilot/persistence.py` | Reads and writes authorization, behavior and settings |
 | `pilot/workers.py` | Tracks live sessions and stops idle background processes |
 | `pilot/config.py` | Loads and persists configuration |
 | `pilot/pi_rpc.py` | Starts pi and exchanges JSON RPC messages |
 | `pilot/assistant_messages.py` | Extracts text, thinking, and errors from pi messages |
 | `pilot/session_info.py` | Reads titles and timestamps for `/sessions` |
 | `pilot/telegram_format.py` | Converts and splits output for Telegram |
+
+Add a Telegram command to `COMMANDS` in `pilot/commands.py`. Unknown commands go to pi.
+`/steer` goes directly to a running pi stream, bypassing the normal prompt queue.
+
+Add a pi tool as one top-level `.ts` file in `pilot/pi_extensions/`. Docker copies
+that directory into pi's global extensions folder. Keep shared helpers in `lib/`
+without an extension entry point. The Telegram tools use `lib/outbox.ts` to publish
+complete JSON records for `pilot/outbox.py`.
+
+Run `python -m pytest -q` (pytest and pytest-asyncio) and `node --test tests/*.mjs`
+(pi on PATH). The tests do not require a bot token or provider credentials.
 
 Bundled skills remain self-contained below `pilot/skills/`. They communicate
 with the bridge through pi or the small file inboxes under `/workspace/data`.

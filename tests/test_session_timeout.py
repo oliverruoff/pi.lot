@@ -1,7 +1,6 @@
 """Verify the automatic session reset after chat inactivity."""
 from __future__ import annotations
 
-import asyncio
 import tempfile
 import time
 from pathlib import Path
@@ -11,7 +10,6 @@ import pytest
 
 from pilot.app import PilotApp
 from pilot.config import Config, _load_session_timeout
-from pilot.models import WorkItem
 
 
 def _make_cfg(session_timeout_minutes: int | None = None, tmpdir: str = "") -> Config:
@@ -109,7 +107,7 @@ def test_minus_one_disables_auto_reset(cfg):
 async def test_idle_watcher_triggers_new_session(app):
     _make_idle(app)
 
-    triggered = await app._maybe_start_idle_session()
+    triggered = await app.session.maybe_start_idle_session()
 
     assert triggered is True
     item = await app.queue.get()
@@ -120,7 +118,7 @@ async def test_idle_watcher_triggers_new_session(app):
 @pytest.mark.asyncio
 async def test_idle_watcher_waits_for_timeout(app):
     # Default: last_activity is "now", so nothing should happen.
-    triggered = await app._maybe_start_idle_session()
+    triggered = await app.session.maybe_start_idle_session()
 
     assert triggered is False
     assert app.queue.empty()
@@ -131,7 +129,7 @@ async def test_idle_watcher_skips_running_prompt(app):
     _make_idle(app)
     app.busy = True
 
-    triggered = await app._maybe_start_idle_session()
+    triggered = await app.session.maybe_start_idle_session()
 
     assert triggered is False
     assert app.queue.empty()
@@ -150,7 +148,7 @@ async def test_idle_watcher_keeps_unused_session(app):
     app.active_session_no = 1
     _make_idle(app)
 
-    triggered = await app._maybe_start_idle_session()
+    triggered = await app.session.maybe_start_idle_session()
 
     assert triggered is False
     assert app.queue.empty()
@@ -165,7 +163,7 @@ async def test_idle_watcher_keeps_session_with_missing_file(app):
     app.active_session_no = 1
     _make_idle(app)
 
-    triggered = await app._maybe_start_idle_session()
+    triggered = await app.session.maybe_start_idle_session()
 
     assert triggered is False
     assert app.queue.empty()
@@ -185,7 +183,7 @@ async def test_idle_watcher_rotates_used_session(app):
     app.active_session_no = 1
     _make_idle(app)
 
-    triggered = await app._maybe_start_idle_session()
+    triggered = await app.session.maybe_start_idle_session()
 
     assert triggered is True
     item = await app.queue.get()
@@ -206,7 +204,7 @@ async def test_idle_watcher_cancels_pending_ui_like_new(app):
     app.pi.extension_ui_response = AsyncMock()
     app.app.bot.edit_message_reply_markup = AsyncMock()
 
-    triggered = await app._maybe_start_idle_session()
+    triggered = await app.session.maybe_start_idle_session()
 
     assert triggered is True
     app.pi.extension_ui_response.assert_awaited_once_with({
@@ -230,7 +228,7 @@ async def test_idle_watcher_never_fires_when_disabled(cfg):
     app.main_chat_id = 12345
     _make_idle(app, minutes=10_000)
 
-    triggered = await app._maybe_start_idle_session()
+    triggered = await app.session.maybe_start_idle_session()
 
     assert triggered is False
     assert app.queue.empty()
@@ -240,10 +238,10 @@ async def test_idle_watcher_never_fires_when_disabled(cfg):
 async def test_triggered_reset_sends_session_message(app):
     """The automatic reset produces the exact /new message."""
     _make_idle(app)
-    await app._maybe_start_idle_session()
+    await app.session.maybe_start_idle_session()
     app.queue.task_done()
 
-    await app._do_new_session()
+    await app.session.new_session()
 
     app.app.bot.send_message.assert_awaited_once_with(
         12345,
@@ -265,7 +263,7 @@ async def test_user_message_refreshes_activity(app):
         )
 
     context.bot.send_message = AsyncMock()
-    app._list_sessions = AsyncMock()
+    app.session.list_sessions = AsyncMock()
     app.main_user_id = 42
 
     await app.on_update(FakeUpdate(), context)

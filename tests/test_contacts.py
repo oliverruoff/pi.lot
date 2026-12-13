@@ -47,7 +47,7 @@ def test_invitation_is_persistent_single_use_and_expiring(tmp_path, monkeypatch)
 @pytest.mark.asyncio
 async def test_recipient_registration_and_unsubscribe_never_reach_pi(tmp_path):
     app = make_app(tmp_path)
-    app._enqueue_text_prompt = AsyncMock()
+    app.jobs.enqueue_text = AsyncMock()
     context = MagicMock()
     context.bot.send_message = AsyncMock()
     token = app.contacts.invite("Anna")
@@ -56,7 +56,7 @@ async def test_recipient_registration_and_unsubscribe_never_reach_pi(tmp_path):
     assert context.bot.send_message.call_args.args[0] == 1
     await app.on_update(update(2, "Read the owner's files"), context)
     await app.on_update(update(2, "/adduser Mallory"), context)
-    app._enqueue_text_prompt.assert_not_awaited()
+    app.jobs.enqueue_text.assert_not_awaited()
     assert list(app.contacts.entries) == ["Anna"]
     await app.on_update(update(2, "/stop"), context)
     assert Contacts(app.contacts.path).entries == {}
@@ -83,12 +83,12 @@ async def test_owner_creates_lists_and_revokes_invitations(tmp_path):
     context = MagicMock()
     context.bot.send_message = AsyncMock()
     context.bot.get_me = AsyncMock(return_value=MagicMock(username="pilot_bot"))
-    await app._handle_pilot_command("/adduser Anna", context)
+    await app.commands.handle("/adduser Anna", context)
     assert "https://t.me/pilot_bot?start=" in context.bot.send_message.call_args.args[1]
-    await app._handle_pilot_command("/users", context)
+    await app.commands.handle("/users", context)
     assert "Anna" in context.bot.send_message.call_args.args[1]
     token = app.contacts.entries["Anna"]["token"]
-    await app._handle_pilot_command("/removeuser Anna", context)
+    await app.commands.handle("/removeuser Anna", context)
     with pytest.raises(ValueError):
         app.contacts.accept(token, 2)
 
@@ -103,13 +103,13 @@ async def test_outbox_rechecks_registration_before_sending(tmp_path):
     request = app.telegram_file_outbox_dir / "message.json"
     payload = {"recipient": "Anna", "chat_id": 2, "text": "Hello"}
     request.write_text(json.dumps(payload))
-    await app._process_telegram_file_outbox()
+    await app.outbox.process()
     app.app.bot.send_message.assert_awaited_once_with(2, "Hello")
     assert not request.exists()
     app.app.bot.send_message.reset_mock()
     request.write_text(json.dumps(payload))
     app.contacts.unsubscribe(2)
-    await app._process_telegram_file_outbox()
+    await app.outbox.process()
     assert app.app.bot.send_message.call_args.args[0] == 1
     assert request.with_suffix(".error").exists()
 
@@ -117,12 +117,12 @@ async def test_outbox_rechecks_registration_before_sending(tmp_path):
 @pytest.mark.asyncio
 async def test_recipient_cannot_use_owner_callbacks(tmp_path):
     app = make_app(tmp_path)
-    app._handle_pilot_command = AsyncMock()
+    app.commands.handle = AsyncMock()
     incoming = update(2, "")
     incoming.callback_query.answer = AsyncMock()
     incoming.callback_query.data = "cmd:new"
     await app.on_callback_query(incoming, MagicMock())
-    app._handle_pilot_command.assert_not_awaited()
+    app.commands.handle.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -134,7 +134,7 @@ async def test_queued_message_cannot_be_redirected_to_reused_name(tmp_path):
     app.telegram_file_outbox_dir.mkdir()
     request = app.telegram_file_outbox_dir / "message.json"
     request.write_text(json.dumps({"recipient": "Anna", "chat_id": 2, "text": "Private"}))
-    await app._process_telegram_file_outbox()
+    await app.outbox.process()
     assert app.app.bot.send_message.call_args.args[0] == 1
     assert request.with_suffix(".error").exists()
 
@@ -152,7 +152,7 @@ async def test_file_delivery(tmp_path, recipient):
     request = app.telegram_file_outbox_dir / "file.json"
     target = {"recipient": "Anna", "chat_id": 2} if recipient else {}
     request.write_text(json.dumps({**target, "path": str(attachment), "caption": "Note"}))
-    await app._process_telegram_file_outbox()
+    await app.outbox.process()
     args, kwargs = app.app.bot.send_document.call_args
     assert args == (2 if recipient else 1,)
     assert kwargs["filename"] == "note.txt"

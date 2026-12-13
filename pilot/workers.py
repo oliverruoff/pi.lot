@@ -31,7 +31,7 @@ class SessionWorkers:
         try:
             await worker.pi.start()
             await worker.pi.new_session()
-            if not await worker._remember_current_session():
+            if not await worker.session.remember_current():
                 raise RuntimeError("pi did not return a session file")
         except BaseException:
             await worker.pi.stop()
@@ -51,7 +51,7 @@ class SessionWorkers:
 
     async def _run(self, worker: PilotApp) -> None:
         try:
-            await worker.worker()
+            await worker.jobs.worker()
         finally:
             self.live.remove(worker)
             await worker.pi.stop()

@@ -6,19 +6,20 @@ import pytest
 from telegram import InlineKeyboardMarkup
 
 from pilot.app import PilotApp
+from pilot.config import Config
 
 
 def _make_app() -> PilotApp:
-    app = PilotApp.__new__(PilotApp)
+    app = PilotApp(Config("test", ".", "", "INFO", "pi", [], "", "."))
     app.cfg = MagicMock(telegram_parse_mode="")
     app.main_user_id = 7
     app.main_chat_id = 12345
     app.pending_ui = None
     app.typing_task = None
-    app.current_reply = None
-    app.current_text = ""
-    app.current_thinking = ""
-    app.current_status = ""
+    app.replies.current_reply = None
+    app.replies.current_text = ""
+    app.replies.current_thinking = ""
+    app.replies.current_status = ""
     app.pi = MagicMock()
     app.pi.extension_ui_response = AsyncMock()
     app.app = MagicMock()
@@ -40,7 +41,7 @@ async def test_select_request_uses_dynamic_labels_as_buttons():
         "options": ["Direkt umsetzen", "Erst den Diff zeigen"],
     }
 
-    await app._handle_extension_ui_request(event)
+    await app.ui.handle_request(event)
 
     _, kwargs = app.app.bot.send_message.call_args
     markup = kwargs["reply_markup"]
@@ -62,7 +63,7 @@ async def test_select_request_extracts_label_from_structured_option():
         ],
     }
 
-    await app._handle_extension_ui_request(event)
+    await app.ui.handle_request(event)
 
     _, kwargs = app.app.bot.send_message.call_args
     labels = [button.text for row in kwargs["reply_markup"].inline_keyboard for button in row]
@@ -73,14 +74,14 @@ async def test_select_request_extracts_label_from_structured_option():
 @pytest.mark.asyncio
 async def test_select_request_removes_progress_reply_and_stops_typing():
     app = _make_app()
-    app.current_reply = MagicMock(
+    app.replies.current_reply = MagicMock(
         chat_id=12345,
         main_message_id=50,
         extra_message_ids=[51],
     )
     app.typing_task = MagicMock()
 
-    await app._handle_extension_ui_request({
+    await app.ui.handle_request({
         "id": "request-1",
         "method": "select",
         "title": "Wie weiter?",
@@ -92,20 +93,20 @@ async def test_select_request_removes_progress_reply_and_stops_typing():
         call(12345, 50),
         call(12345, 51),
     ])
-    assert app.current_reply is None
+    assert app.replies.current_reply is None
 
 
 @pytest.mark.asyncio
 async def test_select_request_preserves_answer_before_question():
     app = _make_app()
-    app.current_reply = MagicMock(
+    app.replies.current_reply = MagicMock(
         chat_id=12345,
         main_message_id=50,
         extra_message_ids=[],
     )
-    app.current_text = "Hier ist die eigentliche Antwort."
+    app.replies.current_text = "Hier ist die eigentliche Antwort."
 
-    await app._handle_extension_ui_request({
+    await app.ui.handle_request({
         "id": "request-1",
         "method": "select",
         "title": "Möchtest du noch ein Beispiel?",
@@ -121,14 +122,14 @@ async def test_select_request_preserves_answer_before_question():
         "Möchtest du noch ein Beispiel?",
     )
     app.app.bot.delete_message.assert_awaited_once_with(12345, 50)
-    assert app.current_text == ""
+    assert app.replies.current_text == ""
 
 
 @pytest.mark.asyncio
 async def test_one_option_is_allowed():
     app = _make_app()
 
-    await app._handle_extension_ui_request({
+    await app.ui.handle_request({
         "id": "request-1",
         "method": "select",
         "title": "Bereit?",
@@ -144,7 +145,7 @@ async def test_more_than_eight_options_falls_back_to_numbered_text():
     app = _make_app()
     options = [f"Option {i}" for i in range(9)]
 
-    await app._handle_extension_ui_request({
+    await app.ui.handle_request({
         "id": "request-1",
         "method": "select",
         "title": "Auswahl",
@@ -168,7 +169,7 @@ async def test_button_click_returns_selected_label_and_clears_keyboard():
     update = MagicMock()
     update.effective_user.id = 7
 
-    await app._answer_pending_ui_callback(update, MagicMock(), "ui:request-1:1")
+    await app.ui.answer_callback(update, MagicMock(), "ui:request-1:1")
 
     app.pi.extension_ui_response.assert_awaited_once_with({"id": "request-1", "value": "B"})
     app.app.bot.edit_message_reply_markup.assert_awaited_once_with(
@@ -192,7 +193,7 @@ async def test_typed_answer_remains_supported_and_clears_keyboard():
     context = MagicMock()
     context.bot.send_message = AsyncMock()
 
-    await app._answer_pending_ui("Etwas anderes", context)
+    await app.ui.answer("Etwas anderes", context)
 
     app.pi.extension_ui_response.assert_awaited_once_with(
         {"id": "request-1", "value": "Etwas anderes"}
@@ -208,7 +209,7 @@ async def test_stale_or_foreign_button_is_ignored():
     update = MagicMock()
     update.effective_user.id = 999
 
-    await app._answer_pending_ui_callback(update, MagicMock(), "ui:current:0")
+    await app.ui.answer_callback(update, MagicMock(), "ui:current:0")
 
     app.pi.extension_ui_response.assert_not_awaited()
     assert app.pending_ui is not None
@@ -221,7 +222,7 @@ async def test_device_login_notification_copies_only_the_code_without_answering_
     app.pending_ui = pending
     message = "Open https://auth.openai.com/codex/device\nCode: ABCD-EFGH\nLogin expires after a few minutes."
 
-    await app._handle_extension_ui_request({"method": "notify", "message": message})
+    await app.ui.handle_request({"method": "notify", "message": message})
 
     args, kwargs = app.app.bot.send_message.call_args
     assert args == (12345, message)
@@ -240,6 +241,6 @@ async def test_device_login_notification_copies_only_the_code_without_answering_
 async def test_other_notifications_remain_plain_text(message):
     app = _make_app()
 
-    await app._handle_extension_ui_request({"method": "notify", "message": message})
+    await app.ui.handle_request({"method": "notify", "message": message})
 
     app.app.bot.send_message.assert_awaited_once_with(12345, message, reply_markup=None)

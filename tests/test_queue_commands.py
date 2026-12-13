@@ -58,7 +58,7 @@ def app(cfg):
         app.sessions[1] = session_path
         app.active_session_no = 1
         # Ensure mocked get_state returns the same session file so
-        # _remember_current_session does not create a duplicate entry.
+        # remember_current does not create a duplicate entry.
         app.pi.get_state = AsyncMock(return_value={"sessionFile": session_path})
         return app
 
@@ -67,7 +67,7 @@ def app(cfg):
 @pytest.mark.parametrize('command', ['/context', '/c'])
 async def test_context_uses_current_window(app, command):
     app.pi.send = AsyncMock(return_value={'data': {'contextUsage': {'tokens': 12589, 'contextWindow': 1024000}}})
-    await app._handle_pilot_command(command, app.app)
+    await app.commands.handle(command, app.app)
     app.app.bot.send_message.assert_awaited_once_with(12345, '[ 1 : Untitled ]\n\n12.589 / 1.024.000 tokens')
 
 
@@ -75,27 +75,46 @@ async def test_context_uses_current_window(app, command):
 async def test_steer_only_during_streaming(app):
     app.pi.send = AsyncMock(return_value={"success": True})
     app.busy = True
-    await app._handle_pilot_command("/steer ignored", app.app)
+    await app.commands.handle("/steer ignored", app.app)
     app.pi.send.assert_not_awaited()
     app.pi.get_state.return_value = {"isStreaming": True}
-    await app._handle_pilot_command("/steer now", app.app)
+    await app.commands.handle("/steer now", app.app)
     app.pi.send.assert_awaited_once_with({"type": "steer", "message": "now"})
+    assert app.queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_steer_bypasses_pending_prompts_without_reordering_them(app):
+    app.main_user_id = app.main_chat_id
+    app.busy = True
+    app.pi.get_state.return_value = {"isStreaming": True}
+    app.pi.send = AsyncMock(return_value={"success": True})
+    update = MagicMock()
+    update.effective_chat.type = "private"
+    update.effective_chat.id = update.effective_user.id = app.main_user_id
+    message = update.effective_message
+    message.document = message.effective_attachment = None
+    message.photo = []
+    for message.text in ("first", "/steer@pilot_bot change course", "second"):
+        await app.on_update(update, app.app)
+    app.pi.send.assert_awaited_once_with({"type": "steer", "message": "change course"})
+    assert [app.queue.get_nowait().prompt for _ in range(2)] == ["first", "second"]
     assert app.queue.empty()
 
 
 @pytest.mark.asyncio
 async def test_btw_runs_while_busy_without_switching(app):
     app.busy = True
-    app.current_text = "foreground"
+    app.replies.current_text = "foreground"
     with patch("pilot.app.PiRPC", autospec=True) as rpc:
         pi = rpc.return_value
         pi.get_state.return_value = {"sessionFile": "background.jsonl"}
-        await app._handle_pilot_command("/btw weather", app.app)
+        await app.commands.handle("/btw weather", app.app)
         await asyncio.gather(*app.workers.tasks)
         assert pi.prompt_and_wait.call_args.args[0].endswith("User prompt:\nweather")
         pi.stop.assert_awaited_once()
     assert app.workers.active is app and app.workers.live == {app}
-    assert app.current_text == "foreground" and app.queue.empty()
+    assert app.replies.current_text == "foreground" and app.queue.empty()
     assert "2 : weather" in app.app.bot.send_message.call_args.args[1]
 
 
@@ -166,15 +185,15 @@ async def test_manual_limit_retries_quietly_in_same_session(app):
 
     async def attempt(*args, **kwargs):
         error = next(attempts)
-        await app.on_pi_event({"type": "agent_start"})
+        await app.events.on_pi_event({"type": "agent_start"})
         message = {"role": "assistant", "stopReason": "error", "errorMessage": error}
         if not error:
             message = {"role": "assistant", "content": [{"type": "text", "text": "Done"}]}
-        await app.on_pi_event({"type": "message_end", "message": message})
+        await app.events.on_pi_event({"type": "message_end", "message": message})
 
     app.pi.prompt_and_wait.side_effect = attempt
-    with patch("pilot.app.seconds_to_retry", side_effect=[0, 0]):
-        await app._do_prompt(WorkItem("Run once"), 1)
+    with patch("pilot.queue.seconds_to_retry", side_effect=[0, 0]):
+        await app.jobs._do_prompt(WorkItem("Run once"), 1)
     messages = [call.args[1] for call in app.app.bot.send_message.await_args_list]
     assert len(messages) == 4  # initial thinking, limit, resume, final
     assert "Usage limit reached" in messages[1]
@@ -190,10 +209,10 @@ async def test_stop_wakes_limit_wait(app):
     app.pi.prompt_and_wait.side_effect = RuntimeError(LIMIT)
     app.pi.abort = AsyncMock()
     waiting = asyncio.Event()
-    with patch("pilot.app.seconds_to_retry", side_effect=lambda: waiting.set() or 300):
-        run = asyncio.create_task(app._do_prompt(WorkItem("test"), 1))
+    with patch("pilot.queue.seconds_to_retry", side_effect=lambda: waiting.set() or 300):
+        run = asyncio.create_task(app.jobs._do_prompt(WorkItem("test"), 1))
         await asyncio.wait_for(waiting.wait(), 1)
-        await app._stop_bot(app.app)
+        await app.jobs.stop(app.app)
         await asyncio.wait_for(run, 1)
     app.pi.prompt_and_wait.assert_awaited_once()
     assert not any("Resuming" in call.args[1] for call in app.app.bot.send_message.await_args_list)
@@ -203,11 +222,11 @@ async def test_stop_wakes_limit_wait(app):
 @pytest.mark.parametrize("item", [WorkItem("task", cronjob_id="daily"), WorkItem("inbox", manual=False)])
 async def test_automated_prompts_never_retry_limits(app, item):
     async def fail(*args, **kwargs):
-        app._capture_message({"role": "assistant", "stopReason": "error", "errorMessage": LIMIT})
+        app.events._capture_message({"role": "assistant", "stopReason": "error", "errorMessage": LIMIT})
 
     app.pi.prompt_and_wait.side_effect = fail
-    with patch("pilot.app.seconds_to_retry", side_effect=AssertionError("unexpected retry")):
-        await app._do_prompt(item, 1)
+    with patch("pilot.queue.seconds_to_retry", side_effect=AssertionError("unexpected retry")):
+        await app.jobs._do_prompt(item, 1)
     app.pi.prompt_and_wait.assert_awaited_once()
     assert LIMIT in app.app.bot.send_message.call_args.args[1]
 
@@ -232,7 +251,7 @@ async def test_busy_app_reports_new_queue_item(app):
     context.bot.send_message = AsyncMock()
     app.busy = True
 
-    await app._enqueue_text_prompt("Queued prompt", context)
+    await app.jobs.enqueue_text("Queued prompt", context)
 
     assert (await app.queue.get()).prompt == "Queued prompt"
     app.queue.task_done()
@@ -253,7 +272,7 @@ async def test_new_is_queued_after_prompt(app):
     app.pi.prompt_and_wait = AsyncMock(side_effect=track_prompt)
     app.pi.new_session = AsyncMock(side_effect=track_new)
 
-    worker = asyncio.create_task(app.worker())
+    worker = asyncio.create_task(app.jobs.worker())
     await asyncio.sleep(0.05)  # let worker reach queue.get()
 
     await app.queue.put(WorkItem("First prompt"))
@@ -271,7 +290,7 @@ async def test_new_is_queued_after_prompt(app):
 
 @pytest.mark.asyncio
 async def test_new_reports_the_session_id(app):
-    await app._do_new_session()
+    await app.session.new_session()
 
     app.app.bot.send_message.assert_awaited_once_with(
         12345,
@@ -283,7 +302,7 @@ def test_behavior_file_is_reloaded_for_new_session(app):
     app.behavior_file.write_text("Updated behavior\n", encoding="utf-8")
     app.inject_behavior_next = True
 
-    prompt = app._build_prompt(WorkItem("Hello"))
+    prompt = app.jobs._build_prompt(WorkItem("Hello"))
 
     assert prompt == "Updated behavior\n\nUser prompt:\nHello"
     assert app.inject_behavior_next is False
@@ -294,7 +313,7 @@ async def test_behavior_change_updates_behavior_file(app):
     context = MagicMock()
     context.bot.send_message = AsyncMock()
 
-    await app._change_behavior("Be concise.", context)
+    await app.commands._change_behavior("Be concise.", context)
 
     assert app.behavior_file.read_text(encoding="utf-8") == "Be concise.\n"
 
@@ -312,7 +331,7 @@ async def test_new_aborts_run_waiting_for_pending_ui_before_it_is_queued(app):
     app.pi.extension_ui_response = AsyncMock()
     app.pi.abort = AsyncMock()
 
-    handled = await app._handle_pilot_command("/new", context)
+    handled = await app.commands.handle("/new", context)
 
     assert handled is True
     app.app.bot.edit_message_reply_markup.assert_awaited_once_with(
@@ -337,7 +356,7 @@ async def test_new_without_pending_ui_does_not_abort_current_run(app):
     context.bot.send_message = AsyncMock()
     app.pi.abort = AsyncMock()
 
-    await app._handle_pilot_command("/new", context)
+    await app.commands.handle("/new", context)
 
     app.pi.abort.assert_not_awaited()
     item = await app.queue.get()
@@ -347,13 +366,13 @@ async def test_new_without_pending_ui_does_not_abort_current_run(app):
 
 def test_split_replies_repeat_escaped_header(app):
     app.titles[1] = "A_B"
-    parts, _ = app._format_parts("x" * 5000)
+    parts, _ = app.replies._format_parts("x" * 5000)
     assert len(parts) == 2
     assert all(part.startswith(r"\[ 1 : A\_B \]") and len(part) <= 4096 for part in parts)
 
 
 def test_startup_message_reports_the_current_session_id(app):
-    assert app._session_message("pi.lot started.", app.active_session_no) == (
+    assert app.session.message("pi.lot started.", app.active_session_no) == (
         "[ 1 : Untitled ]\n\npi.lot started."
     )
 
@@ -362,10 +381,10 @@ def test_startup_message_reports_the_current_session_id(app):
 async def test_cronjob_final_answer_starts_with_its_session_id(app):
     cron_session_path = str(Path(app.cfg.data_dir) / "cron.jsonl")
     app.pi.get_state = AsyncMock(return_value={"sessionFile": cron_session_path})
-    app.current_text = "Cron result"
-    app._is_markdown_v2 = lambda: False
+    app.replies.current_text = "Cron result"
+    app.replies._is_markdown_v2 = lambda: False
 
-    await app._do_prompt(WorkItem("Run report", cronjob_id="daily"), previous_active=1)
+    await app.jobs._do_prompt(WorkItem("Run report", cronjob_id="daily"), previous_active=1)
 
     assert app.app.bot.send_message.call_args.args[1] == "[ 2 : Run report ]\n\nCron result"
     assert app.active_session_no == 1
@@ -388,7 +407,7 @@ async def test_cronjob_cancels_pending_ui_before_it_is_queued(app):
     }
     app.pi.extension_ui_response = AsyncMock()
 
-    await app._process_prompt_inbox()
+    await app.inbox.process()
 
     app.app.bot.edit_message_reply_markup.assert_awaited_once_with(
         chat_id=12345,
@@ -421,7 +440,7 @@ async def test_session_switch_is_queued_after_prompt(app):
     app.pi.prompt_and_wait = AsyncMock(side_effect=track_prompt)
     app.pi.switch_session = AsyncMock(side_effect=track_switch)
 
-    worker = asyncio.create_task(app.worker())
+    worker = asyncio.create_task(app.jobs.worker())
     await asyncio.sleep(0.05)
 
     await app.queue.put(WorkItem("First prompt"))
@@ -437,6 +456,24 @@ async def test_session_switch_is_queued_after_prompt(app):
 
 
 @pytest.mark.asyncio
+async def test_stop_restarts_unresponsive_rpc_and_reports_it(app):
+    app.pi.abort = AsyncMock(side_effect=TimeoutError())
+    app.pi.restart = AsyncMock()
+    await app.commands.handle('/stop', app.app)
+    app.pi.restart.assert_awaited_once()
+    assert 'restarted' in app.app.bot.send_message.call_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_file_confirmation_precedes_queue_notification(app):
+    app.busy = True
+    await app.jobs.enqueue_file(MagicMock(caption='read'), app.app, '/tmp/example.txt')
+    assert app.queue.get_nowait().prompt == 'read\n\nReceived Telegram file saved at: /tmp/example.txt'
+    messages = [call.args[1].splitlines()[-1] for call in app.app.bot.send_message.call_args_list]
+    assert messages == ['Downloaded file to /tmp/example.txt', 'Queued (1 pending).']
+
+
+@pytest.mark.asyncio
 async def test_stop_clears_queued_commands(app):
     """/stop empties the queue even when it contains /new or /session commands."""
     # Make prompt_and_wait slow so the worker stays busy while we clear.
@@ -444,7 +481,7 @@ async def test_stop_clears_queued_commands(app):
         await asyncio.sleep(10)
     app.pi.prompt_and_wait = AsyncMock(side_effect=_slow)
 
-    worker = asyncio.create_task(app.worker())
+    worker = asyncio.create_task(app.jobs.worker())
     await asyncio.sleep(0.05)
 
     await app.queue.put(WorkItem("Prompt"))
@@ -457,7 +494,7 @@ async def test_stop_clears_queued_commands(app):
             break
         await asyncio.sleep(0.05)
 
-    cleared = app._clear_queue()
+    cleared = app.jobs._clear_queue()
     worker.cancel()
     try:
         await worker
@@ -480,14 +517,14 @@ async def test_configuration_completion_releases_worker_and_stops_typing(app):
 
     rpc.send = AsyncMock(side_effect=handled)
     app.pi = rpc
-    app._do_prompt = AsyncMock(return_value=False)
-    worker = asyncio.create_task(app.worker())
+    app.jobs._do_prompt = AsyncMock(return_value=False)
+    worker = asyncio.create_task(app.jobs.worker())
     try:
         await app.queue.put(WorkItem("low", command="/thinking"))
         await app.queue.put(WorkItem("First message after setup"))
         await asyncio.wait_for(app.queue.join(), timeout=1)
-        app._do_prompt.assert_awaited_once()
-        assert app._do_prompt.call_args.args[0].prompt == "First message after setup"
+        app.jobs._do_prompt.assert_awaited_once()
+        assert app.jobs._do_prompt.call_args.args[0].prompt == "First message after setup"
         assert app.busy is False
         assert app.typing_task is None
         assert app.configuration_dialog is False
@@ -504,7 +541,7 @@ async def test_finished_configuration_clears_stale_dialog_before_next_message(ap
     app.pending_ui = {"id": "expired-login", "message_id": 99}
     app.pi.extension_ui_response = AsyncMock()
 
-    await app._process_work_item(WorkItem("low", command="/thinking"), None)
+    await app.jobs._process_work_item(WorkItem("low", command="/thinking"), None)
 
     assert app.pending_ui is None
     assert app.configuration_dialog is False
