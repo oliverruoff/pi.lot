@@ -203,7 +203,7 @@ pi.lot understands a few direct commands. Just type them in the chat:
 |---------|----------|
 | `/new` | Starts a new conversation (new session) |
 | `/sessions` | Shows all saved sessions |
-| `/session <number>` | Switches to a specific session |
+| `/session <number>`, `/s <number>` | Switches to a specific session |
 | `/behavior` | Shows the current behavior prompt |
 | `/behavior_change <text>` | Changes how pi behaves in future sessions |
 | `/stop` | Aborts the current response and clears the queue |

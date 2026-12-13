@@ -59,7 +59,7 @@ HELP_TEXT = """pi.lot commands:
 /thinking [level] - Show/select supported thinking level
 /new - New pi session
 /sessions - List known sessions
-/session <id> - Switch to session
+/session <id> (alias /s) - Switch to session
 /behavior - Show current behavior prompt
 /behavior_change <string> - Change behavior prompt
 /stop - Abort current pi run and clear queued prompts
@@ -93,7 +93,7 @@ _MY_COMMANDS = [
     BotCommand("thinking", "Select thinking level: /thinking low"),
     BotCommand("new", "Start a new pi session"),
     BotCommand("sessions", "List known sessions"),
-    BotCommand("session", "Switch to a session: /session <id>"),
+    BotCommand("session", "Switch session: /session <id> or /s <id>"),
     BotCommand("behavior", "Show the current behavior prompt"),
     BotCommand("behavior_change", "Change the behavior prompt: /behavior_change <text>"),
     BotCommand("stop", "Abort the current run and clear the queue"),
@@ -371,7 +371,7 @@ class PilotApp:
             await self._list_sessions(context)
             return True
 
-        if cmd == "/session":
+        if cmd in {"/session", "/s"}:
             await self._switch_session(arg, context)
             return True
 
