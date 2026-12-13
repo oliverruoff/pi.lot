@@ -25,7 +25,7 @@ export default function (pi: ExtensionAPI) {
       const id = `${Date.now()}-${randomUUID()}`;
       const tmp = path.join(outbox, `${id}.tmp`);
       const dest = path.join(outbox, `${id}.json`);
-      await fs.writeFile(tmp, JSON.stringify({ path: filePath, caption: params.caption || "" }) + "\n", "utf8");
+      await fs.writeFile(tmp, JSON.stringify({ path: filePath, caption: params.caption || "", session: ctx.sessionManager.getSessionFile() }) + "\n", "utf8");
       await fs.rename(tmp, dest);
       return { content: [{ type: "text", text: `Queued ${filePath} to be sent via Telegram.` }] };
     },

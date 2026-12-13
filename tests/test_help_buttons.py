@@ -7,10 +7,12 @@ import pytest
 from telegram import InlineKeyboardMarkup
 
 from pilot.app import PilotApp, _BUTTON_COMMANDS, _MY_COMMANDS
+from pilot.workers import SessionWorkers
 
 
 def _make_app() -> PilotApp:
     app = PilotApp.__new__(PilotApp)
+    app.workers = SessionWorkers(app)
     app.main_user_id = 12345
     app.main_chat_id = 12345
     app.app = MagicMock()
@@ -118,6 +120,10 @@ def test_my_commands_lists_all_pilot_commands():
         "behavior",
         "behavior_change",
         "stop",
+        "btw",
+        "async",
+        "context",
+        "steer",
         "adduser",
         "users",
         "removeuser",

@@ -24,3 +24,4 @@ class WorkItem:
     cronjob_id: str | None = None
     command: str | None = None
     session_no: int | None = None
+    manual: bool = True

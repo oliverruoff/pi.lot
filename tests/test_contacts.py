@@ -140,18 +140,21 @@ async def test_queued_message_cannot_be_redirected_to_reused_name(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_existing_file_delivery_still_works(tmp_path):
+@pytest.mark.parametrize("recipient", [False, True])
+async def test_file_delivery(tmp_path, recipient):
     app = make_app(tmp_path)
+    app.contacts.accept(app.contacts.invite("Anna"), 2)
     app.app = MagicMock()
     app.app.bot.send_document = AsyncMock()
     app.telegram_file_outbox_dir.mkdir()
     attachment = tmp_path / "note.txt"
     attachment.write_text("hello")
     request = app.telegram_file_outbox_dir / "file.json"
-    request.write_text(json.dumps({"path": str(attachment), "caption": "Note"}))
+    target = {"recipient": "Anna", "chat_id": 2} if recipient else {}
+    request.write_text(json.dumps({**target, "path": str(attachment), "caption": "Note"}))
     await app._process_telegram_file_outbox()
     args, kwargs = app.app.bot.send_document.call_args
-    assert args == (1,)
+    assert args == (2 if recipient else 1,)
     assert kwargs["filename"] == "note.txt"
     assert kwargs["caption"] == "Note"
     assert not request.exists()

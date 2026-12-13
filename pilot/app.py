@@ -36,8 +36,10 @@ from .contacts import Contacts
 from .models import ReplyHandle, WorkItem
 from .pi_rpc import PiRPC
 from .restore_restart import watch_restore_requests
-from .session_info import read_session_info
-from .telegram_format import format_for_telegram
+from .session_info import DEFAULT_SESSION_TITLE, read_session_info
+from .telegram_format import chunks, escape_markdown_v2, format_for_telegram
+from .usage_limits import is_usage_limit, seconds_to_retry
+from .workers import SessionWorkers
 
 log = logging.getLogger(__name__)
 
@@ -58,10 +60,14 @@ HELP_TEXT = """pi.lot commands:
 /model [provider/model-id] - Select model
 /thinking [level] - Show/select supported thinking level
 /new - New pi session
+/btw <text> - Run in a separate session without switching
+/async - Keep working in the background and open a fresh session
 /sessions - List known sessions
-/session <id> - Switch to session
+/session <id> (alias /s) - Switch to session
+/context (alias /c) - Show context tokens used / available window
 /behavior - Show current behavior prompt
 /behavior_change <string> - Change behavior prompt
+/steer <text> - Redirect a running prompt at the next opportunity
 /stop - Abort current pi run and clear queued prompts
 /adduser <name> - Create a single-use invitation (valid for 24 hours)
 /users - List contacts and pending invitations
@@ -92,10 +98,14 @@ _MY_COMMANDS = [
     BotCommand("model", "Select model: /model provider/model-id"),
     BotCommand("thinking", "Select thinking level: /thinking low"),
     BotCommand("new", "Start a new pi session"),
+    BotCommand("async", "Keep this run going and switch to a new session"),
+    BotCommand("btw", "Ask in a background session: /btw <text>"),
     BotCommand("sessions", "List known sessions"),
-    BotCommand("session", "Switch to a session: /session <id>"),
+    BotCommand("session", "Switch session: /session <id> or /s <id>"),
+    BotCommand("context", "Show context token usage (alias: /c)"),
     BotCommand("behavior", "Show the current behavior prompt"),
     BotCommand("behavior_change", "Change the behavior prompt: /behavior_change <text>"),
+    BotCommand("steer", "Redirect a running prompt: /steer <text>"),
     BotCommand("stop", "Abort the current run and clear the queue"),
     BotCommand("adduser", "Invite a recipient: /adduser <name>"),
     BotCommand("users", "List contacts and invitations"),
@@ -117,12 +127,7 @@ _SESSION_TIMEOUT_CHECK_INTERVAL = 30.0
 # ---------------------------------------------------------------------------
 
 class PilotApp:
-    """Bridge one authorized Telegram user to one pi RPC process.
-
-    Telegram updates add work to ``queue``. The single worker consumes that
-    queue in order, while pi events update the current Telegram reply. Keeping
-    one worker makes prompts and session commands deterministic.
-    """
+    """One sequential queue, pi process and reply stream per live session."""
 
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
@@ -132,8 +137,12 @@ class PilotApp:
         self.pi = PiRPC(cfg.pi_command, cfg.pi_args, cfg.workdir, self.on_pi_event)
         self.app: Application | None = None
 
-        self.queue: asyncio.Queue[WorkItem] = asyncio.Queue()
+        self.workers = SessionWorkers(self)
+        self.queue: asyncio.Queue[WorkItem | None] = asyncio.Queue()
         self.busy = False
+        self.stop_requested = asyncio.Event()
+        self.provider_error = ""
+        self.retrying_limit = False
         self.typing_task: asyncio.Task[None] | None = None
 
         self.current_reply: ReplyHandle | None = None
@@ -146,6 +155,7 @@ class PilotApp:
         self.inject_behavior_next = True
 
         self.sessions: dict[int, str] = {}
+        self.titles: dict[int, str] = {}
         self.active_session_no: int | None = None
         self.pending_ui: dict[str, Any] | None = None
         self.configuration_dialog = False
@@ -190,7 +200,7 @@ class PilotApp:
         self.app.add_handler(MessageHandler(filters.ALL, self.on_update))
         self.app.add_handler(CallbackQueryHandler(self.on_callback_query))
 
-        asyncio.create_task(self.worker())
+        self.workers.run(self)
         asyncio.create_task(self.prompt_inbox_watcher())
         asyncio.create_task(self.telegram_file_outbox_watcher())
         asyncio.create_task(self.session_timeout_watcher())
@@ -219,6 +229,12 @@ class PilotApp:
     # ------------------------------------------------------------------
 
     async def on_update(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        # A prompt sent immediately after /async belongs to the new worker.
+        async with self.workers.switching:
+            worker = self.workers.active
+        await worker._handle_update(update, context)
+
+    async def _handle_update(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_user or not update.effective_chat:
             return
 
@@ -239,10 +255,10 @@ class PilotApp:
                     raise ValueError("Invitations are for recipients, not the main user.")
                 name = self.contacts.accept(argument.strip(), chat_id)
             except ValueError as error:
-                await context.bot.send_message(chat_id, str(error))
+                await context.bot.send_message(chat_id, self._session_message(str(error)) if user_id == self.main_user_id else str(error))
                 return
             await context.bot.send_message(chat_id, "Registered! You can now receive messages. Use /stop to unsubscribe.")
-            await context.bot.send_message(self.main_chat_id, f"{name} is now registered.")
+            await self._send(context.bot, f"{name} is now registered.")
             return
 
         if self.main_user_id is None:
@@ -276,7 +292,7 @@ class PilotApp:
             return
 
         if not text:
-            await context.bot.send_message(chat_id, "Only text messages and file attachments are supported.")
+            await self._send(context.bot, "Only text messages and file attachments are supported.")
             return
 
         # Rescue commands must preempt extension UI prompts.
@@ -300,10 +316,10 @@ class PilotApp:
             WorkItem(f"{prompt_text}\n\nReceived Telegram file saved at: {received_file}")
         )
         await self._send_typing_action()
-        await context.bot.send_message(self.main_chat_id, f"Downloaded file to {received_file}")
+        await self._send(context.bot, f"Downloaded file to {received_file}")
         pending = self.queue.qsize()
         if was_busy and pending:
-            await context.bot.send_message(self.main_chat_id, f"Queued ({pending} pending).")
+            await self._send(context.bot, f"Queued ({pending} pending).")
 
     async def _enqueue_text_prompt(self, text: str, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self._enqueue_work(WorkItem(text), context)
@@ -319,7 +335,7 @@ class PilotApp:
         await self._send_typing_action()
         pending = self.queue.qsize()
         if was_busy and pending:
-            await context.bot.send_message(self.main_chat_id, f"Queued ({pending} pending).")
+            await self._send(context.bot, f"Queued ({pending} pending).")
 
     # ------------------------------------------------------------------
     # Command handlers
@@ -350,7 +366,7 @@ class PilotApp:
                     ) or "No contacts. Use /adduser <name> to invite someone."
             except ValueError as error:
                 reply = str(error)
-            await context.bot.send_message(chat_id, reply)
+            await self._send(context.bot, reply)
             return True
 
         if cmd in {"/connect", "/model", "/thinking"}:
@@ -359,6 +375,18 @@ class PilotApp:
 
         if cmd in {"/help", "/?"}:
             await self._send_help(context)
+            return True
+
+        if cmd == "/async":
+            async with self.workers.switching:
+                await self._start_parallel("", context)
+            return True
+
+        if cmd == "/btw":
+            if not arg:
+                await self._send(context.bot, "Usage: /btw <text>")
+            else:
+                await self._start_parallel(arg, context)
             return True
 
         if cmd == "/new":
@@ -371,17 +399,34 @@ class PilotApp:
             await self._list_sessions(context)
             return True
 
-        if cmd == "/session":
+        if cmd in {"/session", "/s"}:
             await self._switch_session(arg, context)
+            return True
+
+        if cmd in {"/context", "/c"}:
+            response = await self.pi.send({"type": "get_session_stats"})
+            usage = ((response or {}).get("data") or {}).get("contextUsage") or {}
+            used, window = usage.get("tokens"), usage.get("contextWindow")
+            reply = "Context usage unavailable."
+            if used is not None and window:
+                reply = f"{used:,} / {window:,} tokens".replace(",", ".")
+            await self._send(context.bot, reply)
             return True
 
         if cmd == "/behavior":
             self._load_behavior()
-            await context.bot.send_message(chat_id, self.behavior_prompt)
+            await self._send(context.bot, self.behavior_prompt)
             return True
 
         if cmd == "/behavior_change":
             await self._change_behavior(arg, context)
+            return True
+
+        if cmd == "/steer":
+            if arg and self.busy and (await self.pi.get_state()).get("isStreaming"):
+                result = await self.pi.send({"type": "steer", "message": arg})
+                if result and not result.get("success"):
+                    await self._send(context.bot, result.get("error", "Steering failed."))
             return True
 
         if cmd == "/stop":
@@ -391,6 +436,22 @@ class PilotApp:
         # Unknown slash command – forward to pi.
         return False
 
+    async def _start_parallel(self, prompt: str, context: ContextTypes.DEFAULT_TYPE) -> None:
+        # Only the original app polls Telegram and watches the inboxes.
+        worker = PilotApp(self.cfg)
+        worker.app = self.app
+        worker.main_chat_id, worker.main_user_id = self.main_chat_id, self.main_user_id
+        worker.workers = self.workers
+        worker.sessions, worker.titles = self.sessions, self.titles
+        worker.contacts = self.contacts
+        try:
+            await self.workers.start(worker, prompt)
+        except Exception as error:
+            await self._send(context.bot, f"Could not start session: {error}")
+            return
+        if not prompt:
+            await worker._send(context.bot, "Started a new pi session.")
+
     async def _send_help(self, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Send the help text plus a button row for the no-arg slash commands."""
         buttons = [
@@ -398,9 +459,8 @@ class PilotApp:
             for entry in _BUTTON_COMMANDS
             for c in (entry if isinstance(entry, tuple) else (entry,))
         ]
-        await context.bot.send_message(
-            self.main_chat_id,
-            HELP_TEXT,
+        await self._send(
+            context.bot, HELP_TEXT,
             reply_markup=InlineKeyboardMarkup(buttons),
         )
 
@@ -417,7 +477,10 @@ class PilotApp:
 
         data = (query.data or "").strip()
         if data.startswith("ui:"):
-            await self._answer_pending_ui_callback(update, context, data)
+            for worker in self.workers.live:
+                if worker.pending_ui and data.startswith(f"ui:{worker.pending_ui.get('id')}:"):
+                    await worker._answer_pending_ui_callback(update, context, data)
+                    break
             return
         if not data.startswith("cmd:"):
             return
@@ -431,7 +494,7 @@ class PilotApp:
 
         # Reuse the existing slash-command dispatcher. A trailing space mimics
         # the message-format used by MessageHandler updates.
-        await self._handle_pilot_command(cmd + " ", context)
+        await self.workers.active._handle_pilot_command(cmd + " ", context)
 
     async def _enqueue_command(self, command: str, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self._enqueue_work(WorkItem("", command=command), context)
@@ -453,12 +516,18 @@ class PilotApp:
             if i < len(items) - 1:
                 lines.append("")
 
-        await context.bot.send_message(self.main_chat_id, "\n".join(lines))
+        await self._send(context.bot, "\n".join(lines))
 
     async def _switch_session(self, arg: str, context: ContextTypes.DEFAULT_TYPE) -> None:
         no_str = arg.strip()
         if not no_str.isdigit() or int(no_str) not in self.sessions:
-            await context.bot.send_message(self.main_chat_id, "Usage: /session <id>")
+            await self._send(context.bot, "Usage: /session <id>")
+            return
+
+        live = self.workers.find(int(no_str))
+        if live:
+            self.workers.select(live)
+            await live._send(context.bot, f"Switched to session {no_str}.")
             return
 
         item = WorkItem("", command="/session", session_no=int(no_str))
@@ -467,19 +536,19 @@ class PilotApp:
 
     async def _change_behavior(self, arg: str, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not arg:
-            await context.bot.send_message(self.main_chat_id, "Usage: /behavior_change <string>")
+            await self._send(context.bot, "Usage: /behavior_change <string>")
             return
 
         self.behavior_prompt = arg
         self._save_behavior()
         self.inject_behavior_next = True
         self._save_config()
-        await context.bot.send_message(
-            self.main_chat_id,
-            "Behavior prompt changed. It will be applied to the next new session/first prompt.",
+        await self._send(
+            context.bot, "Behavior prompt changed. It will be applied to the next new session/first prompt.",
         )
 
     async def _stop_bot(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        self.stop_requested.set()
         cleared = self._clear_queue()
         restarted = False
         await self._cancel_pending_ui()
@@ -501,7 +570,7 @@ class PilotApp:
 
         suffix = f" Cleared {cleared} queued prompt(s)." if cleared else ""
         restart_note = " pi was unresponsive and was restarted." if restarted else ""
-        await context.bot.send_message(self.main_chat_id, f"Stopped.{suffix}{restart_note}")
+        await self._send(context.bot, f"Stopped.{suffix}{restart_note}")
 
     async def _abort_for_new_session(self) -> None:
         """Release a run blocked on extension UI before queueing /new."""
@@ -583,7 +652,7 @@ class PilotApp:
         while True:
             await asyncio.sleep(_SESSION_TIMEOUT_CHECK_INTERVAL)
             try:
-                await self._maybe_start_idle_session()
+                await self.workers.active._maybe_start_idle_session()
             except Exception:
                 log.exception("failed to auto-start a new session after inactivity")
 
@@ -629,9 +698,13 @@ class PilotApp:
 
     async def worker(self) -> None:
         """Process prompts and local commands one at a time, in queue order."""
-        while True:
+        while self.workers.active is self or not self.queue.empty():
             item = await self.queue.get()
+            if item is None:
+                self.queue.task_done()
+                continue
             self.busy = True
+            self.stop_requested.clear()
             self.typing_task = asyncio.create_task(self._typing_loop())
 
             self.current_text = ""
@@ -659,6 +732,7 @@ class PilotApp:
                     self.typing_task.cancel()
                     self.typing_task = None
                 self.current_reply = None
+                self.retrying_limit = False
                 self.busy = False
                 # The bot's own answer counts as activity too, so the idle
                 # timer only runs after the full exchange has settled.
@@ -706,7 +780,7 @@ class PilotApp:
         self.active_session_no = session_no
         self.inject_behavior_next = False
         if self.main_chat_id and self.app:
-            await self.app.bot.send_message(self.main_chat_id, f"Switched to session {session_no}.")
+            await self._send(self.app.bot, f"Switched to session {session_no}.")
 
     async def _do_prompt(
         self,
@@ -715,20 +789,26 @@ class PilotApp:
     ) -> bool:
         if item.cronjob_id:
             await self.pi.new_session()
-            await self._remember_current_session(make_active=False)
+            await self._remember_current_session()
 
+        if self.active_session_no and (item.cronjob_id or self.inject_behavior_next) and not self._active_session_has_messages():
+            first = item.prompt.strip().partition("\n")[0]
+            self.titles[self.active_session_no] = first[:57] + "..." if len(first) > 60 else first
         prompt = self._build_prompt(item)
 
         if self.main_chat_id and self.app:
-            msg = await self.app.bot.send_message(self.main_chat_id, "Thinking…")
+            msg = await self._send(self.app.bot, "Thinking…")
             self.current_reply = ReplyHandle(self.main_chat_id, msg.message_id)
 
-        await self.pi.prompt_and_wait(prompt, streaming_behavior="followUp")
-        session_no = await self._remember_current_session(make_active=not bool(item.cronjob_id))
+        if item.manual and not item.cronjob_id:
+            await self._run_manual_prompt(prompt)
+            if self.stop_requested.is_set():
+                return False
+        else:
+            await self.pi.prompt_and_wait(prompt, streaming_behavior="followUp")
+        await self._remember_current_session()
 
         final = self.current_text.strip() or self.current_status.strip() or "No assistant output was returned."
-        if item.cronjob_id:
-            final = self._session_message(final, session_no)
         await self.send_final_reply(final)
 
         if item.cronjob_id:
@@ -739,6 +819,47 @@ class PilotApp:
                 return True
 
         return False
+
+    async def _run_manual_prompt(self, prompt: str) -> None:
+        while not self.stop_requested.is_set():
+            self.provider_error = ""
+            try:
+                await self.pi.prompt_and_wait(prompt, streaming_behavior="followUp")
+            except RuntimeError as error:
+                # RPC rejected the prompt before accepting it. Retry the original.
+                self.provider_error = str(error)
+                self.current_text = f"Error: {error}"
+            else:
+                # The request is already in pi's history. Don't replay completed tools.
+                prompt = "Continue the interrupted request from where you left off. Do not repeat completed actions."
+
+            if self.stop_requested.is_set():
+                return
+            if not is_usage_limit(self.provider_error):
+                if self.retrying_limit:
+                    await self._finish_limit_wait()
+                return
+
+            if not self.retrying_limit:
+                self.retrying_limit = True
+                if self.typing_task:
+                    self.typing_task.cancel()
+                    self.typing_task = None
+                await self.send_final_reply("Usage limit reached. Retrying silently every 5 minutes. /stop to cancel.")
+                self.current_reply = None  # suppress streaming edits during failed attempts
+
+            try:
+                await asyncio.wait_for(self.stop_requested.wait(), seconds_to_retry())
+                return
+            except asyncio.TimeoutError:
+                self.current_text = self.current_thinking = self.current_status = ""
+
+    async def _finish_limit_wait(self) -> None:
+        self.retrying_limit = False
+        if self.app and self.main_chat_id:
+            self.current_reply = ReplyHandle(self.main_chat_id)
+            if not self.provider_error:
+                await self._send(self.app.bot, "Resuming session after limit hit.")
 
     def _build_prompt(self, item: WorkItem) -> str:
         prompt = item.prompt
@@ -774,6 +895,12 @@ class PilotApp:
 
     async def on_pi_event(self, event: dict[str, Any]) -> None:
         typ = event.get("type")
+
+        if self.retrying_limit and not self.stop_requested.is_set():
+            delta = event.get("assistantMessageEvent") or {}
+            if typ == "tool_execution_start" or (delta.get("type") == "text_delta" and delta.get("delta")):
+                await self._finish_limit_wait()
+                await self._resume_after_ui()
 
         if typ == "message_update":
             await self._handle_message_update(event)
@@ -811,6 +938,7 @@ class PilotApp:
         elif dtyp == "error":
             session_path = self._active_session_path()
             err = extract_error(delta.get("error"), session_path) or str(delta.get("reason") or "error")
+            self.provider_error = err
             self.current_text = f"Error: {err}"
 
         await self.update_reply(self._compose_display())
@@ -825,6 +953,7 @@ class PilotApp:
         await self.update_reply(self._compose_display(), force=True)
 
     async def _handle_agent_start(self) -> None:
+        self.provider_error = ""
         self.current_status = "Agent started…"
         await self.update_reply(self._compose_display(), force=True)
 
@@ -853,7 +982,8 @@ class PilotApp:
 
     async def _handle_auto_retry_end(self, event: dict[str, Any]) -> None:
         if event.get("success") is False:
-            self.current_text = f"Error: {event.get('finalError') or 'provider retry failed'}"
+            self.provider_error = event.get("finalError") or self.provider_error or "provider retry failed"
+            self.current_text = f"Error: {self.provider_error}"
             self.current_status = ""
             await self.update_reply(self._compose_display(), force=True)
         else:
@@ -879,6 +1009,7 @@ class PilotApp:
         text = extract_text(message)
         thinking = extract_thinking(message)
         error = extract_error(message, session_path)
+        self.provider_error = error
 
         if thinking and not self.current_thinking:
             self.current_thinking = thinking
@@ -914,7 +1045,7 @@ class PilotApp:
 
     def _format_parts(self, text: str) -> tuple[list[str], ParseMode | None]:
         markdown = self._is_markdown_v2()
-        parts = format_for_telegram(text, markdown_v2=markdown)
+        parts = self._reply_parts(text, markdown)
         parse_mode = ParseMode.MARKDOWN_V2 if markdown else None
         return parts, parse_mode
 
@@ -1027,7 +1158,7 @@ class PilotApp:
         if not self.current_reply or not self.app:
             return False
 
-        parts = format_for_telegram(text, markdown_v2=False)
+        parts = self._reply_parts(text, False)
         bot = self.app.bot
 
         try:
@@ -1059,7 +1190,7 @@ class PilotApp:
         self.telegram_file_outbox_dir.mkdir(parents=True, exist_ok=True)
         while True:
             try:
-                await self._process_telegram_file_outbox()
+                await self.workers.active._process_telegram_file_outbox()
             except Exception:
                 log.exception("telegram file outbox watcher failed")
             await asyncio.sleep(_FILE_OUTBOX_INTERVAL)
@@ -1070,22 +1201,28 @@ class PilotApp:
                 break
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
+                chat_id = self.main_chat_id
                 if "recipient" in data:
                     chat_id = self.contacts.chat_id(str(data["recipient"]))
                     # Do not redirect queued messages if a contact name is reused.
                     if chat_id != data["chat_id"]:
                         raise ValueError("Contact registration changed; message was not sent.")
-                    await self.app.bot.send_message(chat_id, data["text"])
-                    path.unlink(missing_ok=True)
-                    continue
+                    if "path" not in data:
+                        await self.app.bot.send_message(chat_id, data["text"])
+                        path.unlink(missing_ok=True)
+                        continue
                 file_path = Path(str(data.get("path") or ""))
                 if not file_path.is_file():
                     raise ValueError(f"not a file: {file_path}")
 
                 caption = str(data.get("caption") or "")[:1024] or None
+                if "recipient" not in data:
+                    session = data.get("session")
+                    no = next((n for n, p in self.sessions.items() if p == session), None)
+                    caption = self._session_message(caption or "", no).rstrip()[:1024] or None
                 with file_path.open("rb") as f:
                     await self.app.bot.send_document(
-                        self.main_chat_id,
+                        chat_id,
                         document=f,
                         filename=file_path.name,
                         caption=caption,
@@ -1098,7 +1235,7 @@ class PilotApp:
                 except Exception:
                     pass
                 if self.main_chat_id and self.app:
-                    await self.app.bot.send_message(self.main_chat_id, f"Telegram delivery error: {e}")
+                    await self._send(self.app.bot, f"Telegram delivery error: {e}")
 
     # ------------------------------------------------------------------
     # Prompt inbox watcher
@@ -1108,7 +1245,7 @@ class PilotApp:
         self.prompt_inbox_dir.mkdir(parents=True, exist_ok=True)
         while True:
             try:
-                await self._process_prompt_inbox()
+                await self.workers.active._process_prompt_inbox()
             except Exception:
                 log.exception("prompt inbox watcher failed")
             await asyncio.sleep(_PROMPT_INBOX_INTERVAL)
@@ -1126,15 +1263,15 @@ class PilotApp:
                 source_id = str(data.get("id") or "") or None
                 is_cronjob = data.get("source") == "cronjobs-skill"
                 if is_cronjob:
-                    # A pending extension UI request keeps the single worker
+                    # A pending extension UI request keeps this worker
                     # inside prompt_and_wait. Cancel it so scheduled work can
                     # advance instead of waiting indefinitely for Telegram.
                     await self._cancel_pending_ui()
-                await self.queue.put(WorkItem(prompt, cronjob_id=source_id if is_cronjob else None))
+                await self.queue.put(WorkItem(prompt, cronjob_id=source_id if is_cronjob else None, manual=False))
                 path.unlink(missing_ok=True)
 
                 if self.app and data.get("title"):
-                    await self.app.bot.send_message(self.main_chat_id, str(data["title"]))
+                    await self._send(self.app.bot, str(data["title"]))
             except Exception as e:
                 log.exception("failed to process prompt inbox item %s", path)
                 try:
@@ -1142,7 +1279,7 @@ class PilotApp:
                 except Exception:
                     pass
                 if self.main_chat_id and self.app:
-                    await self.app.bot.send_message(self.main_chat_id, f"Prompt inbox error: {e}")
+                    await self._send(self.app.bot, f"Prompt inbox error: {e}")
 
     # ------------------------------------------------------------------
     # Cronjob status helpers
@@ -1266,9 +1403,26 @@ class PilotApp:
             self.active_session_no = no
         return no
 
-    def _session_message(self, text: str, session_no: int | None) -> str:
-        no = session_no if session_no is not None else "unknown"
-        return f"Session ID: {no}\n\n{text}"
+    def _session_message(self, text: str, session_no: int | None = None) -> str:
+        no = session_no or getattr(self, "active_session_no", None)
+        if not no:
+            return text
+        if no not in self.titles:
+            self.titles[no] = self._get_session_info(self.sessions[no])[0]
+        return f"[ {no} : {self.titles[no] or DEFAULT_SESSION_TITLE} ]\n\n{text}"
+
+    async def _send(self, bot: Any, text: str, **kwargs: Any) -> Any:
+        header = self._session_message("")
+        for part in chunks(text, 4096 - len(header)):
+            message = await bot.send_message(self.main_chat_id, header + part, **kwargs)
+        return message
+
+    def _reply_parts(self, text: str, markdown: bool) -> list[str]:
+        header = self._session_message("")
+        if markdown:
+            header = escape_markdown_v2(header)
+        parts = format_for_telegram(text, markdown_v2=markdown, limit=4096 - len(header))
+        return [header + part for part in parts]
 
     def _get_session_info(self, path: str) -> tuple[str, str]:
         return read_session_info(path)
@@ -1294,7 +1448,7 @@ class PilotApp:
                         markup = InlineKeyboardMarkup([[
                             InlineKeyboardButton("Code kopieren", copy_text=CopyTextButton(code)),
                         ]])
-                await self.app.bot.send_message(self.main_chat_id, str(msg), reply_markup=markup)
+                await self._send(self.app.bot, str(msg), reply_markup=markup)
             return
 
         await self._cancel_pending_ui()
@@ -1319,7 +1473,7 @@ class PilotApp:
             prompt = event.get("title") or f"pi requests {method} input"
             markup = None
 
-        message = await self.app.bot.send_message(self.main_chat_id, prompt, reply_markup=markup)
+        message = await self._send(self.app.bot, prompt, reply_markup=markup)
         self.pending_ui = {
             **event,
             "message_id": message.message_id,
@@ -1360,7 +1514,7 @@ class PilotApp:
             return
         if not self.main_chat_id or not self.app:
             return
-        message = await self.app.bot.send_message(self.main_chat_id, "Thinking…")
+        message = await self._send(self.app.bot, "Thinking…")
         self.current_reply = ReplyHandle(self.main_chat_id, message.message_id)
         self.typing_task = asyncio.create_task(self._typing_loop())
 
@@ -1411,7 +1565,7 @@ class PilotApp:
 
         event = await self._take_pending_ui()
         await self._clear_ui_keyboard(event)
-        await self.app.bot.send_message(self.main_chat_id, value)
+        await self._send(self.app.bot, value)
         await self._resume_after_ui()
         await self.pi.extension_ui_response({"id": event.get("id"), "value": value})
 

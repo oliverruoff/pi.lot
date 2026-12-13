@@ -42,8 +42,8 @@
 The runtime has one intentionally simple path:
 
 1. Telegram sends an update to `PilotApp` in `pilot/app.py`.
-2. Text, files, and local commands are placed in one queue.
-3. A single worker sends each item to pi through `pilot/pi_rpc.py`.
+2. The bridge routes messages and commands to the selected session.
+3. Each live session has its own sequential queue and pi process via `pilot/pi_rpc.py`.
 4. Streaming pi events update the temporary "Thinking…" Telegram message.
 5. The completed answer is formatted by `pilot/telegram_format.py` and sent as a final message.
 
@@ -52,7 +52,8 @@ The small modules around that flow each have one job:
 | Module | Responsibility |
 |--------|----------------|
 | `pilot/__main__.py` | Starts the application for `python -m pilot` |
-| `pilot/app.py` | Coordinates Telegram, the work queue, pi, sessions, and files |
+| `pilot/app.py` | Coordinates Telegram, pi, sessions, and files |
+| `pilot/workers.py` | Tracks live sessions and stops idle background processes |
 | `pilot/config.py` | Loads and persists configuration |
 | `pilot/pi_rpc.py` | Starts pi and exchanges JSON RPC messages |
 | `pilot/assistant_messages.py` | Extracts text, thinking, and errors from pi messages |
@@ -202,8 +203,12 @@ pi.lot understands a few direct commands. Just type them in the chat:
 | Command | Function |
 |---------|----------|
 | `/new` | Starts a new conversation (new session) |
-| `/sessions` | Shows all saved sessions |
-| `/session <number>` | Switches to a specific session |
+| `/sessions` | Shows saved sessions |
+| `/btw <text>` | Runs a prompt in a new background session without switching |
+| `/async` | Leaves the current queue running and switches to a fresh session |
+| `/steer <text>` | Redirects a running agent at its next steering opportunity; ignored when idle |
+| `/context`, `/c` | Shows context tokens used / model context window |
+| `/session <number>`, `/s <number>` | Switches to a specific session |
 | `/behavior` | Shows the current behavior prompt |
 | `/behavior_change <text>` | Changes how pi behaves in future sessions |
 | `/stop` | Aborts the current response and clears the queue |
@@ -216,6 +221,8 @@ To send messages to someone else, use `/adduser Anna` and share the returned
 link with Anna. Once she opens it and presses **Start**, you can ask pi:
 “Send Anna a message that I will be ten minutes late.” pi uses
 `list_telegram_contacts` and `send_telegram_message` to queue the message.
+You can also ask “Send Anna report.pdf with the caption Monthly report.”
+File captions are optional and limited to 1024 characters.
 Only registered recipients can receive messages; delivery errors are reported
 to the main user. Contacts and invitations persist in `data/contacts.json`.
 
@@ -232,13 +239,25 @@ All other commands (e.g. `/login`, `/model`, `/settings`, `/skill:name`) are for
 
 A session is a single conversation with pi. You can run multiple sessions in parallel — for example one for a Python project, one for research, and one for personal organization.
 
+Your messages from the bot start with `[ 12 : Session title ]`. Contacts never see this header.
+Use `/s 12` to return to a running session. New prompts there wait behind the current one;
+`/steer` bypasses that queue. Background processes close when their queues drain.
+
 - Sessions are stored under **`/workspace/data/pi-sessions`**.
 - Cronjobs automatically start their own session and report the result to you.
 - Afterwards, your previously active session is restored.
 
+### Temporary provider limits
+
+If a manual prompt hits a recognized usage or rate limit, pi.lot notifies you once and
+retries silently in the same session at the next five-minute marks (12:55, 13:00, …).
+It announces when work resumes. Use `/stop` in that session to cancel or `/async`
+to work elsewhere while waiting. This also applies to `/btw`, but not to cronjobs or
+other inbox prompts. Pending retries do not survive a bot restart.
+
 ### Automatic session reset after inactivity
 
-By default, pi.lot starts a fresh session after **6 hours** without any chat activity — exactly as if you had sent `/new` yourself (including the "Session ID" message). The countdown restarts with every message you send and after every completed answer.
+By default, pi.lot starts a fresh session after **6 hours** without any chat activity — exactly as if you had sent `/new` yourself (including the session header). The countdown restarts with every message you send and after every completed answer.
 
 - A running answer is never interrupted; the reset happens only while the bot is idle.
 - Set `PILOT_SESSION_TIMEOUT_MINUTES=120` for a 2-hour timeout, or `-1` to keep sessions active forever (previous behavior).

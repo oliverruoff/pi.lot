@@ -12,6 +12,7 @@ import pytest
 from pilot.app import PilotApp
 from pilot.config import Config
 from pilot.models import WorkItem
+from pilot.usage_limits import is_usage_limit, seconds_to_retry
 
 
 @pytest.fixture
@@ -35,6 +36,7 @@ def app(cfg):
         app = PilotApp(cfg)
         # Mock pi RPC
         app.pi = MagicMock()
+        app.pi.stop = AsyncMock()
         app.pi.new_session = AsyncMock()
         app.pi.switch_session = AsyncMock()
         app.pi.get_state = AsyncMock(
@@ -61,6 +63,155 @@ def app(cfg):
         return app
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', ['/context', '/c'])
+async def test_context_uses_current_window(app, command):
+    app.pi.send = AsyncMock(return_value={'data': {'contextUsage': {'tokens': 12589, 'contextWindow': 1024000}}})
+    await app._handle_pilot_command(command, app.app)
+    app.app.bot.send_message.assert_awaited_once_with(12345, '[ 1 : Untitled ]\n\n12.589 / 1.024.000 tokens')
+
+
+@pytest.mark.asyncio
+async def test_steer_only_during_streaming(app):
+    app.pi.send = AsyncMock(return_value={"success": True})
+    app.busy = True
+    await app._handle_pilot_command("/steer ignored", app.app)
+    app.pi.send.assert_not_awaited()
+    app.pi.get_state.return_value = {"isStreaming": True}
+    await app._handle_pilot_command("/steer now", app.app)
+    app.pi.send.assert_awaited_once_with({"type": "steer", "message": "now"})
+    assert app.queue.empty()
+
+
+@pytest.mark.asyncio
+async def test_btw_runs_while_busy_without_switching(app):
+    app.busy = True
+    app.current_text = "foreground"
+    with patch("pilot.app.PiRPC", autospec=True) as rpc:
+        pi = rpc.return_value
+        pi.get_state.return_value = {"sessionFile": "background.jsonl"}
+        await app._handle_pilot_command("/btw weather", app.app)
+        await asyncio.gather(*app.workers.tasks)
+        assert pi.prompt_and_wait.call_args.args[0].endswith("User prompt:\nweather")
+        pi.stop.assert_awaited_once()
+    assert app.workers.active is app and app.workers.live == {app}
+    assert app.current_text == "foreground" and app.queue.empty()
+    assert "2 : weather" in app.app.bot.send_message.call_args.args[1]
+
+
+@pytest.mark.asyncio
+async def test_async_keeps_running_and_switch_back_queues_in_original_session(app):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def hold(*args, **kwargs):
+        started.set()
+        await release.wait()
+
+    app.main_user_id = 12345
+    app.pi.prompt_and_wait.side_effect = hold
+    app.workers.run(app)
+    update = MagicMock()
+    update.effective_chat.type = "private"
+    update.effective_chat.id = update.effective_user.id = 12345
+    update.effective_message.document = update.effective_message.effective_attachment = None
+    update.effective_message.photo = []
+
+    async def send(text):
+        update.effective_message.text = text
+        await app.on_update(update, app.app)
+
+    try:
+        await send("first")
+        await asyncio.wait_for(started.wait(), 1)
+        with patch("pilot.app.PiRPC", autospec=True) as rpc:
+            pi = rpc.return_value
+            pi.get_state.return_value = {"sessionFile": "second.jsonl"}
+            await send("/async")
+            second = app.workers.active
+            assert second.active_session_no == 2
+            await send("second")
+            await asyncio.wait_for(second.queue.join(), 1)
+            pi.prompt_and_wait.assert_awaited_once()
+            assert app.busy
+            await send("/s 1")
+            await send("third")
+            assert app.workers.active is app and app.queue.qsize() == 1
+            release.set()
+            await asyncio.wait_for(app.queue.join(), 1)
+            assert app.pi.prompt_and_wait.await_count == 2
+            pi.stop.assert_awaited_once()
+    finally:
+        tasks = list(app.workers.tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+LIMIT = "Codex error: The usage limit has been reached"
+
+
+def test_limit_detection_and_wall_clock_alignment():
+    assert is_usage_limit(LIMIT)
+    assert is_usage_limit("HTTP 429: Too Many Requests")
+    assert is_usage_limit("rate_limit_exceeded")
+    assert not is_usage_limit("429 insufficient_quota")
+    assert not is_usage_limit("Context length exceeded\n\nDetails:\n- session: /tmp/429.jsonl")
+    with patch("pilot.usage_limits.time.time", side_effect=[299.75, 300, 361]):
+        assert [seconds_to_retry() for _ in range(3)] == [0.25, 300, 239]
+
+
+@pytest.mark.asyncio
+async def test_manual_limit_retries_quietly_in_same_session(app):
+    attempts = iter([LIMIT, LIMIT, None])
+
+    async def attempt(*args, **kwargs):
+        error = next(attempts)
+        await app.on_pi_event({"type": "agent_start"})
+        message = {"role": "assistant", "stopReason": "error", "errorMessage": error}
+        if not error:
+            message = {"role": "assistant", "content": [{"type": "text", "text": "Done"}]}
+        await app.on_pi_event({"type": "message_end", "message": message})
+
+    app.pi.prompt_and_wait.side_effect = attempt
+    with patch("pilot.app.seconds_to_retry", side_effect=[0, 0]):
+        await app._do_prompt(WorkItem("Run once"), 1)
+    messages = [call.args[1] for call in app.app.bot.send_message.await_args_list]
+    assert len(messages) == 4  # initial thinking, limit, resume, final
+    assert "Usage limit reached" in messages[1]
+    assert "Resuming session" in messages[2]
+    assert messages[3].endswith("Done")
+    assert app.active_session_no == 1
+    assert app.pi.prompt_and_wait.await_count == 3
+    assert "Run once" not in app.pi.prompt_and_wait.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_stop_wakes_limit_wait(app):
+    app.pi.prompt_and_wait.side_effect = RuntimeError(LIMIT)
+    app.pi.abort = AsyncMock()
+    waiting = asyncio.Event()
+    with patch("pilot.app.seconds_to_retry", side_effect=lambda: waiting.set() or 300):
+        run = asyncio.create_task(app._do_prompt(WorkItem("test"), 1))
+        await asyncio.wait_for(waiting.wait(), 1)
+        await app._stop_bot(app.app)
+        await asyncio.wait_for(run, 1)
+    app.pi.prompt_and_wait.assert_awaited_once()
+    assert not any("Resuming" in call.args[1] for call in app.app.bot.send_message.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("item", [WorkItem("task", cronjob_id="daily"), WorkItem("inbox", manual=False)])
+async def test_automated_prompts_never_retry_limits(app, item):
+    async def fail(*args, **kwargs):
+        app._capture_message({"role": "assistant", "stopReason": "error", "errorMessage": LIMIT})
+
+    app.pi.prompt_and_wait.side_effect = fail
+    with patch("pilot.app.seconds_to_retry", side_effect=AssertionError("unexpected retry")):
+        await app._do_prompt(item, 1)
+    app.pi.prompt_and_wait.assert_awaited_once()
+    assert LIMIT in app.app.bot.send_message.call_args.args[1]
+
+
 async def _drain_queue(app: PilotApp, worker_task: asyncio.Task, timeout: float = 5.0):
     """Poll until the queue is empty and worker is idle, then cancel the worker."""
     deadline = asyncio.get_running_loop().time() + timeout
@@ -85,7 +236,7 @@ async def test_busy_app_reports_new_queue_item(app):
 
     assert (await app.queue.get()).prompt == "Queued prompt"
     app.queue.task_done()
-    context.bot.send_message.assert_awaited_once_with(12345, "Queued (1 pending).")
+    context.bot.send_message.assert_awaited_once_with(12345, "[ 1 : Untitled ]\n\nQueued (1 pending).")
 
 
 @pytest.mark.asyncio
@@ -124,7 +275,7 @@ async def test_new_reports_the_session_id(app):
 
     app.app.bot.send_message.assert_awaited_once_with(
         12345,
-        "Session ID: 1\n\nStarted a new pi session.",
+        "[ 1 : Untitled ]\n\nStarted a new pi session.",
     )
 
 
@@ -194,9 +345,16 @@ async def test_new_without_pending_ui_does_not_abort_current_run(app):
     app.queue.task_done()
 
 
+def test_split_replies_repeat_escaped_header(app):
+    app.titles[1] = "A_B"
+    parts, _ = app._format_parts("x" * 5000)
+    assert len(parts) == 2
+    assert all(part.startswith(r"\[ 1 : A\_B \]") and len(part) <= 4096 for part in parts)
+
+
 def test_startup_message_reports_the_current_session_id(app):
     assert app._session_message("pi.lot started.", app.active_session_no) == (
-        "Session ID: 1\n\npi.lot started."
+        "[ 1 : Untitled ]\n\npi.lot started."
     )
 
 
@@ -205,11 +363,12 @@ async def test_cronjob_final_answer_starts_with_its_session_id(app):
     cron_session_path = str(Path(app.cfg.data_dir) / "cron.jsonl")
     app.pi.get_state = AsyncMock(return_value={"sessionFile": cron_session_path})
     app.current_text = "Cron result"
-    app.send_final_reply = AsyncMock()
+    app._is_markdown_v2 = lambda: False
 
     await app._do_prompt(WorkItem("Run report", cronjob_id="daily"), previous_active=1)
 
-    app.send_final_reply.assert_awaited_once_with("Session ID: 2\n\nCron result")
+    assert app.app.bot.send_message.call_args.args[1] == "[ 2 : Run report ]\n\nCron result"
+    assert app.active_session_no == 1
 
 
 @pytest.mark.asyncio
