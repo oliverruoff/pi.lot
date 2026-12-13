@@ -247,6 +247,14 @@ Use `/s 12` to return to a running session. New prompts there wait behind the cu
 - Cronjobs automatically start their own session and report the result to you.
 - Afterwards, your previously active session is restored.
 
+### Temporary provider limits
+
+If a manual prompt hits a recognized usage or rate limit, pi.lot notifies you once and
+retries silently in the same session at the next five-minute marks (12:55, 13:00, …).
+It announces when work resumes. Use `/stop` in that session to cancel or `/async`
+to work elsewhere while waiting. This also applies to `/btw`, but not to cronjobs or
+other inbox prompts. Pending retries do not survive a bot restart.
+
 ### Automatic session reset after inactivity
 
 By default, pi.lot starts a fresh session after **6 hours** without any chat activity — exactly as if you had sent `/new` yourself (including the session header). The countdown restarts with every message you send and after every completed answer.

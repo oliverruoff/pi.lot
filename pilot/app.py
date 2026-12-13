@@ -38,6 +38,7 @@ from .pi_rpc import PiRPC
 from .restore_restart import watch_restore_requests
 from .session_info import DEFAULT_SESSION_TITLE, read_session_info
 from .telegram_format import chunks, escape_markdown_v2, format_for_telegram
+from .usage_limits import is_usage_limit, seconds_to_retry
 from .workers import SessionWorkers
 
 log = logging.getLogger(__name__)
@@ -139,6 +140,9 @@ class PilotApp:
         self.workers = SessionWorkers(self)
         self.queue: asyncio.Queue[WorkItem | None] = asyncio.Queue()
         self.busy = False
+        self.stop_requested = asyncio.Event()
+        self.provider_error = ""
+        self.retrying_limit = False
         self.typing_task: asyncio.Task[None] | None = None
 
         self.current_reply: ReplyHandle | None = None
@@ -544,6 +548,7 @@ class PilotApp:
         )
 
     async def _stop_bot(self, context: ContextTypes.DEFAULT_TYPE) -> None:
+        self.stop_requested.set()
         cleared = self._clear_queue()
         restarted = False
         await self._cancel_pending_ui()
@@ -699,6 +704,7 @@ class PilotApp:
                 self.queue.task_done()
                 continue
             self.busy = True
+            self.stop_requested.clear()
             self.typing_task = asyncio.create_task(self._typing_loop())
 
             self.current_text = ""
@@ -726,6 +732,7 @@ class PilotApp:
                     self.typing_task.cancel()
                     self.typing_task = None
                 self.current_reply = None
+                self.retrying_limit = False
                 self.busy = False
                 # The bot's own answer counts as activity too, so the idle
                 # timer only runs after the full exchange has settled.
@@ -793,7 +800,12 @@ class PilotApp:
             msg = await self._send(self.app.bot, "Thinking…")
             self.current_reply = ReplyHandle(self.main_chat_id, msg.message_id)
 
-        await self.pi.prompt_and_wait(prompt, streaming_behavior="followUp")
+        if item.manual and not item.cronjob_id:
+            await self._run_manual_prompt(prompt)
+            if self.stop_requested.is_set():
+                return False
+        else:
+            await self.pi.prompt_and_wait(prompt, streaming_behavior="followUp")
         await self._remember_current_session()
 
         final = self.current_text.strip() or self.current_status.strip() or "No assistant output was returned."
@@ -807,6 +819,47 @@ class PilotApp:
                 return True
 
         return False
+
+    async def _run_manual_prompt(self, prompt: str) -> None:
+        while not self.stop_requested.is_set():
+            self.provider_error = ""
+            try:
+                await self.pi.prompt_and_wait(prompt, streaming_behavior="followUp")
+            except RuntimeError as error:
+                # RPC rejected the prompt before accepting it. Retry the original.
+                self.provider_error = str(error)
+                self.current_text = f"Error: {error}"
+            else:
+                # The request is already in pi's history. Don't replay completed tools.
+                prompt = "Continue the interrupted request from where you left off. Do not repeat completed actions."
+
+            if self.stop_requested.is_set():
+                return
+            if not is_usage_limit(self.provider_error):
+                if self.retrying_limit:
+                    await self._finish_limit_wait()
+                return
+
+            if not self.retrying_limit:
+                self.retrying_limit = True
+                if self.typing_task:
+                    self.typing_task.cancel()
+                    self.typing_task = None
+                await self.send_final_reply("Usage limit reached. Retrying silently every 5 minutes. /stop to cancel.")
+                self.current_reply = None  # suppress streaming edits during failed attempts
+
+            try:
+                await asyncio.wait_for(self.stop_requested.wait(), seconds_to_retry())
+                return
+            except asyncio.TimeoutError:
+                self.current_text = self.current_thinking = self.current_status = ""
+
+    async def _finish_limit_wait(self) -> None:
+        self.retrying_limit = False
+        if self.app and self.main_chat_id:
+            self.current_reply = ReplyHandle(self.main_chat_id)
+            if not self.provider_error:
+                await self._send(self.app.bot, "Resuming session after limit hit.")
 
     def _build_prompt(self, item: WorkItem) -> str:
         prompt = item.prompt
@@ -842,6 +895,12 @@ class PilotApp:
 
     async def on_pi_event(self, event: dict[str, Any]) -> None:
         typ = event.get("type")
+
+        if self.retrying_limit and not self.stop_requested.is_set():
+            delta = event.get("assistantMessageEvent") or {}
+            if typ == "tool_execution_start" or (delta.get("type") == "text_delta" and delta.get("delta")):
+                await self._finish_limit_wait()
+                await self._resume_after_ui()
 
         if typ == "message_update":
             await self._handle_message_update(event)
@@ -879,6 +938,7 @@ class PilotApp:
         elif dtyp == "error":
             session_path = self._active_session_path()
             err = extract_error(delta.get("error"), session_path) or str(delta.get("reason") or "error")
+            self.provider_error = err
             self.current_text = f"Error: {err}"
 
         await self.update_reply(self._compose_display())
@@ -893,6 +953,7 @@ class PilotApp:
         await self.update_reply(self._compose_display(), force=True)
 
     async def _handle_agent_start(self) -> None:
+        self.provider_error = ""
         self.current_status = "Agent started…"
         await self.update_reply(self._compose_display(), force=True)
 
@@ -921,7 +982,8 @@ class PilotApp:
 
     async def _handle_auto_retry_end(self, event: dict[str, Any]) -> None:
         if event.get("success") is False:
-            self.current_text = f"Error: {event.get('finalError') or 'provider retry failed'}"
+            self.provider_error = event.get("finalError") or self.provider_error or "provider retry failed"
+            self.current_text = f"Error: {self.provider_error}"
             self.current_status = ""
             await self.update_reply(self._compose_display(), force=True)
         else:
@@ -947,6 +1009,7 @@ class PilotApp:
         text = extract_text(message)
         thinking = extract_thinking(message)
         error = extract_error(message, session_path)
+        self.provider_error = error
 
         if thinking and not self.current_thinking:
             self.current_thinking = thinking
@@ -1204,7 +1267,7 @@ class PilotApp:
                     # inside prompt_and_wait. Cancel it so scheduled work can
                     # advance instead of waiting indefinitely for Telegram.
                     await self._cancel_pending_ui()
-                await self.queue.put(WorkItem(prompt, cronjob_id=source_id if is_cronjob else None))
+                await self.queue.put(WorkItem(prompt, cronjob_id=source_id if is_cronjob else None, manual=False))
                 path.unlink(missing_ok=True)
 
                 if self.app and data.get("title"):

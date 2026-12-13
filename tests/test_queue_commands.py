@@ -12,6 +12,7 @@ import pytest
 from pilot.app import PilotApp
 from pilot.config import Config
 from pilot.models import WorkItem
+from pilot.usage_limits import is_usage_limit, seconds_to_retry
 
 
 @pytest.fixture
@@ -144,6 +145,71 @@ async def test_async_keeps_running_and_switch_back_queues_in_original_session(ap
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+LIMIT = "Codex error: The usage limit has been reached"
+
+
+def test_limit_detection_and_wall_clock_alignment():
+    assert is_usage_limit(LIMIT)
+    assert is_usage_limit("HTTP 429: Too Many Requests")
+    assert is_usage_limit("rate_limit_exceeded")
+    assert not is_usage_limit("429 insufficient_quota")
+    assert not is_usage_limit("Context length exceeded\n\nDetails:\n- session: /tmp/429.jsonl")
+    with patch("pilot.usage_limits.time.time", side_effect=[299.75, 300, 361]):
+        assert [seconds_to_retry() for _ in range(3)] == [0.25, 300, 239]
+
+
+@pytest.mark.asyncio
+async def test_manual_limit_retries_quietly_in_same_session(app):
+    attempts = iter([LIMIT, LIMIT, None])
+
+    async def attempt(*args, **kwargs):
+        error = next(attempts)
+        await app.on_pi_event({"type": "agent_start"})
+        message = {"role": "assistant", "stopReason": "error", "errorMessage": error}
+        if not error:
+            message = {"role": "assistant", "content": [{"type": "text", "text": "Done"}]}
+        await app.on_pi_event({"type": "message_end", "message": message})
+
+    app.pi.prompt_and_wait.side_effect = attempt
+    with patch("pilot.app.seconds_to_retry", side_effect=[0, 0]):
+        await app._do_prompt(WorkItem("Run once"), 1)
+    messages = [call.args[1] for call in app.app.bot.send_message.await_args_list]
+    assert len(messages) == 4  # initial thinking, limit, resume, final
+    assert "Usage limit reached" in messages[1]
+    assert "Resuming session" in messages[2]
+    assert messages[3].endswith("Done")
+    assert app.active_session_no == 1
+    assert app.pi.prompt_and_wait.await_count == 3
+    assert "Run once" not in app.pi.prompt_and_wait.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_stop_wakes_limit_wait(app):
+    app.pi.prompt_and_wait.side_effect = RuntimeError(LIMIT)
+    app.pi.abort = AsyncMock()
+    waiting = asyncio.Event()
+    with patch("pilot.app.seconds_to_retry", side_effect=lambda: waiting.set() or 300):
+        run = asyncio.create_task(app._do_prompt(WorkItem("test"), 1))
+        await asyncio.wait_for(waiting.wait(), 1)
+        await app._stop_bot(app.app)
+        await asyncio.wait_for(run, 1)
+    app.pi.prompt_and_wait.assert_awaited_once()
+    assert not any("Resuming" in call.args[1] for call in app.app.bot.send_message.await_args_list)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("item", [WorkItem("task", cronjob_id="daily"), WorkItem("inbox", manual=False)])
+async def test_automated_prompts_never_retry_limits(app, item):
+    async def fail(*args, **kwargs):
+        app._capture_message({"role": "assistant", "stopReason": "error", "errorMessage": LIMIT})
+
+    app.pi.prompt_and_wait.side_effect = fail
+    with patch("pilot.app.seconds_to_retry", side_effect=AssertionError("unexpected retry")):
+        await app._do_prompt(item, 1)
+    app.pi.prompt_and_wait.assert_awaited_once()
+    assert LIMIT in app.app.bot.send_message.call_args.args[1]
 
 
 async def _drain_queue(app: PilotApp, worker_task: asyncio.Task, timeout: float = 5.0):
