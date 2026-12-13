@@ -60,6 +60,7 @@ HELP_TEXT = """pi.lot commands:
 /new - New pi session
 /sessions - List known sessions
 /session <id> (alias /s) - Switch to session
+/context (alias /c) - Show context tokens used / available window
 /behavior - Show current behavior prompt
 /behavior_change <string> - Change behavior prompt
 /stop - Abort current pi run and clear queued prompts
@@ -94,6 +95,7 @@ _MY_COMMANDS = [
     BotCommand("new", "Start a new pi session"),
     BotCommand("sessions", "List known sessions"),
     BotCommand("session", "Switch session: /session <id> or /s <id>"),
+    BotCommand("context", "Show context token usage (alias: /c)"),
     BotCommand("behavior", "Show the current behavior prompt"),
     BotCommand("behavior_change", "Change the behavior prompt: /behavior_change <text>"),
     BotCommand("stop", "Abort the current run and clear the queue"),
@@ -373,6 +375,16 @@ class PilotApp:
 
         if cmd in {"/session", "/s"}:
             await self._switch_session(arg, context)
+            return True
+
+        if cmd in {"/context", "/c"}:
+            response = await self.pi.send({"type": "get_session_stats"})
+            usage = ((response or {}).get("data") or {}).get("contextUsage") or {}
+            used, window = usage.get("tokens"), usage.get("contextWindow")
+            reply = "Context usage unavailable."
+            if used is not None and window:
+                reply = f"{used:,} / {window:,} tokens".replace(",", ".")
+            await context.bot.send_message(chat_id, reply)
             return True
 
         if cmd == "/behavior":

@@ -61,6 +61,14 @@ def app(cfg):
         return app
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', ['/context', '/c'])
+async def test_context_uses_current_window(app, command):
+    app.pi.send = AsyncMock(return_value={'data': {'contextUsage': {'tokens': 12589, 'contextWindow': 1024000}}})
+    await app._handle_pilot_command(command, app.app)
+    app.app.bot.send_message.assert_awaited_once_with(12345, '12.589 / 1.024.000 tokens')
+
+
 async def _drain_queue(app: PilotApp, worker_task: asyncio.Task, timeout: float = 5.0):
     """Poll until the queue is empty and worker is idle, then cancel the worker."""
     deadline = asyncio.get_running_loop().time() + timeout
