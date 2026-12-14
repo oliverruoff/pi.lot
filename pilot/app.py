@@ -223,7 +223,13 @@ class PilotApp:
 
         await self.jobs.enqueue_text(text, context)
 
-    async def start_parallel(self, prompt: str, context: ContextTypes.DEFAULT_TYPE) -> None:
+    async def start_fresh_session(self) -> None:
+        await self.pi.start()
+        await self.pi.new_session()
+        if not await self.session.remember_current():
+            raise RuntimeError("pi did not return a session file")
+
+    def parallel_worker(self) -> PilotApp:
         # Only the original app polls Telegram and watches the inboxes.
         worker = PilotApp(self.cfg)
         worker.app = self.app
@@ -231,6 +237,10 @@ class PilotApp:
         worker.workers = self.workers
         worker.sessions, worker.titles = self.sessions, self.titles
         worker.contacts = self.contacts
+        return worker
+
+    async def start_parallel(self, prompt: str, context: ContextTypes.DEFAULT_TYPE) -> None:
+        worker = self.parallel_worker()
         try:
             await self.workers.start(worker, prompt)
         except Exception as error:

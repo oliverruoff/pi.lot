@@ -263,8 +263,8 @@ Use `/s 12` to return to a running session. New prompts there wait behind the cu
 `/steer` bypasses that queue. Background processes close when their queues drain.
 
 - Sessions are stored under **`/workspace/data/pi-sessions`**.
-- Cronjobs automatically start their own session and report the result to you.
-- Afterwards, your previously active session is restored.
+- Each cronjob runs in its own background session, even when other jobs are running.
+- Your active chat and pending questions stay open. Results arrive independently.
 
 ### Temporary provider limits
 

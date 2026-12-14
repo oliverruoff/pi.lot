@@ -169,7 +169,7 @@ async def test_configuration_commands_queue_without_model_prompt(command, argume
     app.pi = MagicMock()
     app.pi.prompt_and_wait = AsyncMock()
     app.jobs._do_prompt = AsyncMock()
-    assert await app.jobs._process_work_item(item, None) is False
+    await app.jobs._process_work_item(item)
     app.pi.prompt_and_wait.assert_awaited_once_with(f"/{command} {argument}", timeout=None)
     app.jobs._do_prompt.assert_not_called()
 

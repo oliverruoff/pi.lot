@@ -29,15 +29,11 @@ class SessionWorkers:
 
     async def start(self, worker: PilotApp, prompt: str = "") -> None:
         try:
-            await worker.pi.start()
-            await worker.pi.new_session()
-            if not await worker.session.remember_current():
-                raise RuntimeError("pi did not return a session file")
+            await worker.start_fresh_session()
         except BaseException:
             await worker.pi.stop()
             raise
 
-        self.live.add(worker)
         if prompt:
             worker.queue.put_nowait(WorkItem(prompt))
         else:
@@ -45,6 +41,7 @@ class SessionWorkers:
         self.run(worker)
 
     def run(self, worker: PilotApp) -> None:
+        self.live.add(worker)
         task = asyncio.create_task(self._run(worker))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)

@@ -42,15 +42,14 @@ class PromptInbox:
                     raise ValueError("prompt inbox item has no prompt")
 
                 source_id = str(data.get("id") or "") or None
-                is_cronjob = data.get("source") == "cronjobs-skill"
-                if is_cronjob:
-                    # A pending extension UI request keeps this worker
-                    # inside prompt_and_wait. Cancel it so scheduled work can
-                    # advance instead of waiting indefinitely for Telegram.
-                    await self.bridge.ui.cancel()
-                await self.bridge.queue.put(
-                    WorkItem(prompt, cronjob_id=source_id if is_cronjob else None, manual=False)
-                )
+                if data.get("source") == "cronjobs-skill":
+                    if not source_id:
+                        raise ValueError("cronjob has no id")
+                    worker = self.bridge.parallel_worker()
+                    worker.queue.put_nowait(WorkItem(prompt, cronjob_id=source_id, manual=False))
+                    self.bridge.workers.run(worker)
+                else:
+                    await self.bridge.queue.put(WorkItem(prompt, manual=False))
                 path.unlink(missing_ok=True)
 
                 if self.bridge.app and data.get("title"):

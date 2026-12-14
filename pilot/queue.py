@@ -103,29 +103,14 @@ class PromptQueue:
             self.bridge.typing_task = asyncio.create_task(self.bridge.replies.typing_loop())
 
             self.bridge.replies.reset()
-            previous_active = self.bridge.active_session_no
-            restored_active = False
-
             try:
-                restored_active = await self._process_work_item(item, previous_active)
+                await self._process_work_item(item)
             except Exception as e:
                 log.exception("prompt failed")
                 if item.cronjob_id:
                     self.bridge.inbox.mark_status(item.cronjob_id, f"error: {e}")
                 await self.bridge.replies.update_reply(f"Error: {e}", force=True)
             finally:
-                if (
-                    item.cronjob_id
-                    and not restored_active
-                    and previous_active
-                    and previous_active in self.bridge.sessions
-                ):
-                    try:
-                        await self.bridge.pi.switch_session(self.bridge.sessions[previous_active])
-                        self.bridge.active_session_no = previous_active
-                    except Exception:
-                        log.exception("failed to restore active session after cronjob")
-
                 if self.bridge.typing_task:
                     self.bridge.typing_task.cancel()
                     self.bridge.typing_task = None
@@ -137,11 +122,7 @@ class PromptQueue:
                 self.bridge.last_activity = time.monotonic()
                 self.bridge.queue.task_done()
 
-    async def _process_work_item(
-        self,
-        item: WorkItem,
-        previous_active: int | None,
-    ) -> bool:
+    async def _process_work_item(self, item: WorkItem) -> None:
         if item.command in EXTENSION_COMMANDS:
             self.bridge.configuration_dialog = True
             try:
@@ -149,26 +130,16 @@ class PromptQueue:
             finally:
                 self.bridge.configuration_dialog = False
                 await self.bridge.ui.cancel()
-            return False
-
-        if item.command == "/new":
+        elif item.command == "/new":
             await self.bridge.session.new_session()
-            return False
-
-        if item.command == "/session":
+        elif item.command == "/session":
             await self.bridge.session.switch_to(item.session_no)
-            return False
+        else:
+            await self._do_prompt(item)
 
-        return await self._do_prompt(item, previous_active)
-
-    async def _do_prompt(
-        self,
-        item: WorkItem,
-        previous_active: int | None,
-    ) -> bool:
+    async def _do_prompt(self, item: WorkItem) -> None:
         if item.cronjob_id:
-            await self.bridge.pi.new_session()
-            await self.bridge.session.remember_current()
+            await self.bridge.start_fresh_session()
 
         if (
             self.bridge.active_session_no
@@ -186,7 +157,7 @@ class PromptQueue:
         if item.manual and not item.cronjob_id:
             await self._run_manual_prompt(prompt)
             if self.bridge.stop_requested.is_set():
-                return False
+                return
         else:
             await self.bridge.pi.prompt_and_wait(prompt, streaming_behavior="followUp")
         await self.bridge.session.remember_current()
@@ -200,12 +171,6 @@ class PromptQueue:
 
         if item.cronjob_id:
             self.bridge.inbox.mark_status(item.cronjob_id, "success")
-            if previous_active and previous_active in self.bridge.sessions:
-                await self.bridge.pi.switch_session(self.bridge.sessions[previous_active])
-                self.bridge.active_session_no = previous_active
-                return True
-
-        return False
 
     async def _run_manual_prompt(self, prompt: str) -> None:
         while not self.bridge.stop_requested.is_set():

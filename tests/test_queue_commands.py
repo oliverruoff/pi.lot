@@ -36,6 +36,7 @@ def app(cfg):
         app = PilotApp(cfg)
         # Mock pi RPC
         app.pi = MagicMock()
+        app.pi.start = AsyncMock()
         app.pi.stop = AsyncMock()
         app.pi.new_session = AsyncMock()
         app.pi.switch_session = AsyncMock()
@@ -193,7 +194,7 @@ async def test_manual_limit_retries_quietly_in_same_session(app):
 
     app.pi.prompt_and_wait.side_effect = attempt
     with patch("pilot.queue.seconds_to_retry", side_effect=[0, 0]):
-        await app.jobs._do_prompt(WorkItem("Run once"), 1)
+        await app.jobs._do_prompt(WorkItem("Run once"))
     messages = [call.args[1] for call in app.app.bot.send_message.await_args_list]
     assert len(messages) == 4  # initial thinking, limit, resume, final
     assert "Usage limit reached" in messages[1]
@@ -210,7 +211,7 @@ async def test_stop_wakes_limit_wait(app):
     app.pi.abort = AsyncMock()
     waiting = asyncio.Event()
     with patch("pilot.queue.seconds_to_retry", side_effect=lambda: waiting.set() or 300):
-        run = asyncio.create_task(app.jobs._do_prompt(WorkItem("test"), 1))
+        run = asyncio.create_task(app.jobs._do_prompt(WorkItem("test")))
         await asyncio.wait_for(waiting.wait(), 1)
         await app.jobs.stop(app.app)
         await asyncio.wait_for(run, 1)
@@ -226,7 +227,7 @@ async def test_automated_prompts_never_retry_limits(app, item):
 
     app.pi.prompt_and_wait.side_effect = fail
     with patch("pilot.queue.seconds_to_retry", side_effect=AssertionError("unexpected retry")):
-        await app.jobs._do_prompt(item, 1)
+        await app.jobs._do_prompt(item)
     app.pi.prompt_and_wait.assert_awaited_once()
     assert LIMIT in app.app.bot.send_message.call_args.args[1]
 
@@ -384,14 +385,15 @@ async def test_cronjob_final_answer_starts_with_its_session_id(app):
     app.replies.current_text = "Cron result"
     app.replies._is_markdown_v2 = lambda: False
 
-    await app.jobs._do_prompt(WorkItem("Run report", cronjob_id="daily"), previous_active=1)
+    await app.jobs._do_prompt(WorkItem("Run report", cronjob_id="daily"))
 
     assert app.app.bot.send_message.call_args.args[1] == "[ 2 : Run report ]\n\nCron result"
-    assert app.active_session_no == 1
+    assert app.active_session_no == 2
 
 
 @pytest.mark.asyncio
-async def test_cronjob_cancels_pending_ui_before_it_is_queued(app):
+async def test_cronjobs_run_concurrently_without_interrupting_pending_ui(app):
+    app.busy = True
     app.prompt_inbox_dir.mkdir()
     inbox_item = app.prompt_inbox_dir / "cron.json"
     inbox_item.write_text(json.dumps({
@@ -407,23 +409,35 @@ async def test_cronjob_cancels_pending_ui_before_it_is_queued(app):
     }
     app.pi.extension_ui_response = AsyncMock()
 
-    await app.inbox.process()
+    second = app.prompt_inbox_dir / "second.json"
+    second.write_text(json.dumps({"id": "news", "source": "cronjobs-skill", "prompt": "News"}))
+    release = asyncio.Event()
+    started = [asyncio.Event(), asyncio.Event()]
 
-    app.app.bot.edit_message_reply_markup.assert_awaited_once_with(
-        chat_id=12345,
-        message_id=99,
-        reply_markup=None,
-    )
-    app.pi.extension_ui_response.assert_awaited_once_with({
-        "id": "question-1",
-        "cancelled": True,
-    })
-    item = await app.queue.get()
-    assert item.prompt == "Run report"
-    assert item.cronjob_id == "daily"
-    assert app.pending_ui is None
-    assert not inbox_item.exists()
-    app.queue.task_done()
+    async def hold(prompt, **kwargs):
+        started[int(prompt.endswith("News"))].set()
+        await release.wait()
+
+    clients = [AsyncMock(), AsyncMock()]
+    for i, pi in enumerate(clients):
+        pi.get_state.return_value = {"sessionFile": f"cron{i}.jsonl"}
+        pi.prompt_and_wait.side_effect = hold
+    with patch("pilot.app.PiRPC", side_effect=clients), patch("pilot.inbox.PromptInbox.mark_status") as status:
+        await app.inbox.process()
+        try:
+            await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started)), 2)
+            assert app.workers.active is app and len(app.workers.live) == 3
+            assert app.active_session_no == 1 and app.queue.empty()
+            assert app.pending_ui["id"] == "question-1"
+            app.pi.extension_ui_response.assert_not_awaited()
+            assert not inbox_item.exists() and not second.exists()
+        finally:
+            release.set()
+            await asyncio.gather(*app.workers.tasks)
+        assert sorted(c.args for c in status.call_args_list) == [("daily", "success"), ("news", "success")]
+    assert app.workers.live == {app}
+    for pi in clients:
+        pi.stop.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -541,7 +555,7 @@ async def test_finished_configuration_clears_stale_dialog_before_next_message(ap
     app.pending_ui = {"id": "expired-login", "message_id": 99}
     app.pi.extension_ui_response = AsyncMock()
 
-    await app.jobs._process_work_item(WorkItem("low", command="/thinking"), None)
+    await app.jobs._process_work_item(WorkItem("low", command="/thinking"))
 
     assert app.pending_ui is None
     assert app.configuration_dialog is False
