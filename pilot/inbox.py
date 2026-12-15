@@ -46,13 +46,16 @@ class PromptInbox:
                     if not source_id:
                         raise ValueError("cronjob has no id")
                     worker = self.bridge.parallel_worker()
-                    worker.queue.put_nowait(WorkItem(prompt, cronjob_id=source_id, manual=False))
+                    worker.queue.put_nowait(WorkItem(
+                        prompt, cronjob_id=source_id, manual=False,
+                        cronjob_notice=str(data.get("title") or ""),
+                    ))
                     self.bridge.workers.run(worker)
                 else:
                     await self.bridge.queue.put(WorkItem(prompt, manual=False))
                 path.unlink(missing_ok=True)
 
-                if self.bridge.app and data.get("title"):
+                if data.get("source") != "cronjobs-skill" and self.bridge.app and data.get("title"):
                     await self.bridge.replies.send(self.bridge.app.bot, str(data["title"]))
             except Exception as e:
                 log.exception("failed to process prompt inbox item %s", path)

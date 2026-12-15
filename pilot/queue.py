@@ -151,6 +151,11 @@ class PromptQueue:
         prompt = self._build_prompt(item)
 
         if self.bridge.main_chat_id and self.bridge.app:
+            if item.cronjob_notice:
+                try:
+                    await self.bridge.replies.send(self.bridge.app.bot, item.cronjob_notice)
+                except Exception:
+                    log.exception("Failed to send cronjob notice")
             msg = await self.bridge.replies.send(self.bridge.app.bot, "Thinking…")
             self.bridge.replies.current_reply = ReplyHandle(self.bridge.main_chat_id, msg.message_id)
 

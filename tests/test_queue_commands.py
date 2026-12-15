@@ -409,6 +409,7 @@ async def test_cronjobs_run_concurrently_without_interrupting_pending_ui(app):
         "id": "daily",
         "source": "cronjobs-skill",
         "prompt": "Run report",
+        "title": "Cronjob triggered: Daily",
     }))
     app.pending_ui = {
         "id": "question-1",
@@ -435,6 +436,9 @@ async def test_cronjobs_run_concurrently_without_interrupting_pending_ui(app):
         await app.inbox.process()
         try:
             await asyncio.wait_for(asyncio.gather(*(event.wait() for event in started)), 2)
+            notices = [c.args[1] for c in app.app.bot.send_message.await_args_list
+                       if "Cronjob triggered:" in c.args[1]]
+            assert notices == ["[ 2 : Run report ]\n\nCronjob triggered: Daily"]
             assert app.workers.active is app and len(app.workers.live) == 3
             assert app.active_session_no == 1 and app.queue.empty()
             assert app.pending_ui["id"] == "question-1"
