@@ -30,6 +30,15 @@ def cfg():
         )
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["Thinking…", "Finished tool: bash"])
+async def test_empty_reply_never_sends_progress_as_final(app, status):
+    app.replies.current_status = status
+    app.replies.send_final_reply = AsyncMock()
+    await app.jobs._do_prompt(WorkItem("Run once"))
+    app.replies.send_final_reply.assert_awaited_once_with("No assistant output was returned.")
+
+
 @pytest.fixture
 def app(cfg):
     with patch("pilot.app.PiRPC"):

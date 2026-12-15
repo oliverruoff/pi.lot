@@ -164,7 +164,6 @@ class PromptQueue:
 
         final = (
             self.bridge.replies.current_text.strip()
-            or self.bridge.replies.current_status.strip()
             or "No assistant output was returned."
         )
         await self.bridge.replies.send_final_reply(final)
