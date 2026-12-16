@@ -9,6 +9,7 @@ When imported, use transcribe_video() directly.
 from __future__ import annotations
 
 import argparse
+from media_tools import ffmpeg, downloader
 import os
 import re
 import subprocess
@@ -42,7 +43,7 @@ def transcribe_video(
     Logs progress to stderr only; stdout is kept clean for JSON piping.
     """
     skill_dir = Path(__file__).resolve().parent.parent
-    transcripts_dir = skill_dir / "transcripts"
+    transcripts_dir = Path.cwd() / "transcripts"
     transcripts_dir.mkdir(exist_ok=True)
 
     tmpdir = tempfile.mkdtemp(prefix="yt_transcribe_")
@@ -103,7 +104,7 @@ def transcribe_video(
 def _download_audio(video_id: str, output_path: str) -> None:
     url = f"https://www.youtube.com/watch?v={video_id}"
     cmd = [
-        "yt-dlp",
+        *downloader(),
         "--quiet",
         "--no-warnings",
         "-f", "bestaudio/best",
@@ -122,7 +123,7 @@ def _find_downloaded_file(tmpdir: str, prefix: str) -> str | None:
 
 def _convert_to_wav(input_path: str, output_wav: str) -> None:
     cmd = [
-        "ffmpeg",
+        ffmpeg(),
         "-y",
         "-i", input_path,
         "-ar", "16000",

@@ -1,3 +1,4 @@
 youtube-transcript-api>=0.6.2
 faster-whisper>=1.0.0
-yt-dlp>=2023.12.30
+yt-dlp[default]>=2025.11.12
+imageio-ffmpeg>=0.6.0
