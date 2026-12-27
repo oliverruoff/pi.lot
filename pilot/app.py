@@ -115,22 +115,31 @@ class PilotApp:
         self.app.add_handler(MessageHandler(filters.ALL, self.on_update))
         self.app.add_handler(CallbackQueryHandler(self.on_callback_query))
 
+        await self.app.initialize()
+        await self.app.start()
+        if os.getenv("PILOT_COMPANION") == "1":
+            try:
+                from companion import start
+
+                await start(self)
+            except Exception:
+                log.exception("Optional companion unavailable; continuing with Telegram")
+
+        # Restore the delivery channel before any queued job or file can be sent.
         self.workers.run(self)
         asyncio.create_task(self.inbox.prompt_inbox_watcher())
         asyncio.create_task(self.outbox.telegram_file_outbox_watcher())
         asyncio.create_task(self.session.session_timeout_watcher())
         asyncio.create_task(watch_restore_requests(self))
 
-        await self.app.initialize()
-        await self.app.start()
         # Register the "/" suggestion menu. Failures must not block startup.
         try:
-            await self.app.bot.set_my_commands(MENU_COMMANDS)
+            await self.app.bot.set_my_commands(MENU_COMMANDS + self.workers.extra_commands)
         except Exception:
             log.exception("failed to register Telegram command suggestions")
         await self.app.updater.start_polling()  # type: ignore[union-attr]
 
-        if self.main_chat_id is not None:
+        if self.main_chat_id is not None and not self.workers.app_only:
             await self.app.bot.send_message(
                 self.main_chat_id,
                 self.session.message("pi.lot started.", self.active_session_no),
@@ -297,6 +306,8 @@ class PilotApp:
 
         tg_file = await context.bot.get_file(attachment.file_id)
         await tg_file.download_to_drive(custom_path=str(dest))
+        self.workers.share_file(self, attachment.file_id, safe, outgoing=True,
+                                size=getattr(attachment, "file_size", None), caption=msg.caption or "")
         return str(dest)
 
 

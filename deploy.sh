@@ -104,6 +104,16 @@ log "Building Docker image ${IMAGE_NAME}:${IMAGE_TAG}"
 # so `npm install -g @latest` actually fetches fresh packages on every redeploy instead of
 # reusing the cached layer from the previous build.
 docker build --pull --build-arg "CACHEBUST=$(date +%s)" -t "${IMAGE_NAME}:${IMAGE_TAG}" "$APP_DIR"
+if grep -Eq '^PILOT_COMPANION=1[[:space:]]*$' "$ENV_FILE"; then
+  if docker build -f "$APP_DIR/companion/Dockerfile" --build-arg "BASE=${IMAGE_NAME}:${IMAGE_TAG}" \
+      -t "${IMAGE_NAME}:${IMAGE_TAG}-companion" "$APP_DIR"; then
+    IMAGE_TAG="${IMAGE_TAG}-companion"
+    DOCKER_RUN_ARGS="$DOCKER_RUN_ARGS -p 127.0.0.1:8765:8765 -v ${CONTAINER_NAME}-vault-keys:/var/lib/pilot-keys"
+  else
+    log "WARNING: Companion build failed; starting Telegram only"
+    DOCKER_RUN_ARGS="$DOCKER_RUN_ARGS -e PILOT_COMPANION=0"
+  fi
+fi
 
 if docker ps -a --format '{{.Names}}' | grep -Fxq "$CONTAINER_NAME"; then
   log "Removing existing container $CONTAINER_NAME"

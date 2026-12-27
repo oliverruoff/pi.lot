@@ -145,10 +145,7 @@ class Sessions:
         await self.remember_current()
         self.bridge.inject_behavior_next = True
         if self.bridge.main_chat_id and self.bridge.app:
-            await self.bridge.app.bot.send_message(
-                self.bridge.main_chat_id,
-                self.message("Started a new pi session.", self.bridge.active_session_no),
-            )
+            await self.bridge.replies.send(self.bridge.app.bot, "Started a new pi session.", mirror=False)
 
     async def switch_to(self, session_no: int | None) -> None:
         if session_no is None:

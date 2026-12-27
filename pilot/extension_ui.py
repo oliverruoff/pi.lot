@@ -17,7 +17,6 @@ from telegram.ext import (
 from .assistant_messages import (
     strip_thinking_blocks,
 )
-from .models import ReplyHandle
 
 if TYPE_CHECKING:
     from .app import PilotApp
@@ -63,14 +62,23 @@ class ExtensionUI:
                                 ]
                             ]
                         )
-                await self.bridge.replies.send(self.bridge.app.bot, str(msg), reply_markup=markup)
+                await self.bridge.replies.send(self.bridge.app.bot, str(msg), reply_markup=markup, mirror=False)
+                self.bridge.workers.publish(self.bridge, "notification", str(msg))
             return
 
         await self.cancel()
         await self._pause_for_ui()
         if method == "select":
-            opts = [_option_label(option) for option in event.get("options") or []]
-            event = {**event, "options": opts}
+            event = {**event, "options": [_option_label(option) for option in event.get("options") or []]}
+        await self.send_question(event)
+        self.bridge.pending_ui = event
+        self.bridge.workers.publish(self.bridge, "question", "")
+
+    async def send_question(self, event: dict[str, Any]) -> None:
+        """Also used when switching a pending app question back to Telegram."""
+        method = event.get("method")
+        if method == "select":
+            opts = event["options"]
             body = "\n".join(f"{i + 1}. {o}" for i, o in enumerate(opts))
             prompt = str(event.get("title") or "Select an option")
             markup = None
@@ -90,11 +98,8 @@ class ExtensionUI:
             prompt = event.get("title") or f"pi requests {method} input"
             markup = None
 
-        message = await self.bridge.replies.send(self.bridge.app.bot, prompt, reply_markup=markup)
-        self.bridge.pending_ui = {
-            **event,
-            "message_id": message.message_id,
-        }
+        message = await self.bridge.replies.send(self.bridge.app.bot, prompt, reply_markup=markup, mirror=False)
+        event["message_id"] = message.message_id if message else None
 
     async def _pause_for_ui(self) -> None:
         """Preserve completed text and stop transient output for a UI question."""
@@ -110,18 +115,7 @@ class ExtensionUI:
                 # the question so the question does not replace its context.
                 await self.bridge.replies.send_final_reply(answer)
             else:
-                for message_id in [
-                    self.bridge.replies.current_reply.main_message_id,
-                    *self.bridge.replies.current_reply.extra_message_ids,
-                ]:
-                    if message_id is None:
-                        continue
-                    try:
-                        await self.bridge.app.bot.delete_message(
-                            self.bridge.replies.current_reply.chat_id, message_id
-                        )
-                    except Exception:
-                        log.debug("could not clear pre-question reply", exc_info=True)
+                await self.bridge.replies.clear_progress()
         self.bridge.replies.current_reply = None
         self.bridge.replies.reset()
 
@@ -131,13 +125,11 @@ class ExtensionUI:
             return
         if not self.bridge.main_chat_id or not self.bridge.app:
             return
-        message = await self.bridge.replies.send(self.bridge.app.bot, "Thinking…")
-        self.bridge.replies.current_reply = ReplyHandle(self.bridge.main_chat_id, message.message_id)
+        await self.bridge.replies.begin()
         self.bridge.typing_task = asyncio.create_task(self.bridge.replies.typing_loop())
 
     async def answer(self, text: str, context: ContextTypes.DEFAULT_TYPE) -> None:
         event = await self._take_pending_ui()
-        await self._clear_ui_keyboard(event)
         method = event.get("method")
 
         data: dict[str, Any] = {"id": event.get("id")}
@@ -156,8 +148,27 @@ class ExtensionUI:
         else:
             data["value"] = text
 
-        await self.resume()
+        await self._submit(event, data)
+
+    async def _submit(self, event: dict[str, Any], data: dict[str, Any], *, echo: bool = False) -> None:
+        # A configuration command may finish during either Telegram or pi I/O.
+        private = self.bridge.configuration_dialog
+        await self._clear_ui_keyboard(event)
+        if echo:
+            await self.bridge.replies.send(self.bridge.app.bot, data["value"], mirror=False)
+        if not private:
+            await self.resume()
         await self.bridge.pi.extension_ui_response(data)
+        if private or data.get("cancelled"):
+            return
+        if event.get("method") == "confirm":
+            label = "Ja" if data["confirmed"] else "Nein"
+        elif event.get("method") == "select" and data.get("value") in (event.get("options") or []):
+            label = data["value"]
+        else:
+            return
+        prompt = "\n".join(str(s) for s in (event.get("title"), event.get("message")) if s)
+        self.bridge.workers.publish(self.bridge, "useranswer", label, detail=prompt)
 
     async def answer_callback(
         self,
@@ -181,14 +192,12 @@ class ExtensionUI:
             return
 
         event = await self._take_pending_ui()
-        await self._clear_ui_keyboard(event)
-        await self.bridge.replies.send(self.bridge.app.bot, value)
-        await self.resume()
-        await self.bridge.pi.extension_ui_response({"id": event.get("id"), "value": value})
+        await self._submit(event, {"id": event.get("id"), "value": value}, echo=True)
 
     async def _take_pending_ui(self) -> dict[str, Any]:
         event = self.bridge.pending_ui or {}
         self.bridge.pending_ui = None
+        self.bridge.workers.publish(self.bridge, "question", "")
         return event
 
     async def cancel(self) -> bool:

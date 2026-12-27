@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 from typing import TYPE_CHECKING, Any
 
 from telegram.constants import ChatAction, ParseMode
@@ -26,6 +27,11 @@ _MIN_UPDATE_INTERVAL = 1.0
 log = logging.getLogger(__name__)
 
 
+def _retry_seconds(error: RetryAfter) -> float:
+    delay = error.retry_after
+    return delay.total_seconds() if isinstance(delay, timedelta) else float(delay)
+
+
 class Replies:
     def __init__(self, bridge: PilotApp) -> None:
         self.bridge = bridge
@@ -33,12 +39,14 @@ class Replies:
         self.reset()
 
     def reset(self) -> None:
+        self.last_preview = 0.0
+        self.last_preview_value = None
         self.current_text = ""
         self.current_thinking = ""
         self.current_status = ""
 
     async def send_typing_action(self) -> None:
-        if self.bridge.main_chat_id and self.bridge.app:
+        if self.bridge.main_chat_id and self.bridge.app and not self.bridge.workers.app_only:
             try:
                 await self.bridge.app.bot.send_chat_action(self.bridge.main_chat_id, ChatAction.TYPING)
             except Exception:
@@ -53,6 +61,22 @@ class Replies:
             pass
 
     async def refresh(self, force: bool = False) -> None:
+        if self.bridge.workers.observer and self.current_reply:
+            now = asyncio.get_running_loop().time()
+            if force or now - self.last_preview >= .07:
+                self.last_preview = now
+                text = strip_thinking_blocks(self.current_text)
+                if text.lstrip().startswith("<think>"):
+                    text = ""
+                # Only use the progress pi exposes in the existing Telegram view.
+                status = self.current_status if self.current_status not in ("Thinking…", "Agent started…") else ""
+                preview = text or self.current_thinking[-3000:]
+                if status and status != preview:
+                    preview = f"{preview}\n\n{status}" if preview else status
+                phase = "writing" if text else "thinking"
+                if (phase, preview) != self.last_preview_value:
+                    self.last_preview_value = (phase, preview)
+                    self.bridge.workers.publish(self.bridge, phase, preview)
         await self.update_reply(self._compose_display(), force=force)
 
     def _compose_display(self) -> str:
@@ -74,8 +98,20 @@ class Replies:
         parse_mode = ParseMode.MARKDOWN_V2 if markdown else None
         return parts, parse_mode
 
+    async def begin(self) -> None:
+        # A reply still streams to the app without a Telegram placeholder.
+        msg = await self.send(self.bridge.app.bot, "Thinking…")
+        self.current_reply = ReplyHandle(self.bridge.main_chat_id, msg.message_id if msg else None)
+        if msg and self.bridge.workers.app_only:
+            await self.clear_progress()
+
     async def send_final_reply(self, text: str) -> None:
+        if self.bridge.workers.observer:
+            self.bridge.workers.publish(self.bridge, "assistant", strip_thinking_blocks(text))
         if not self.current_reply or not self.bridge.app:
+            return
+        if self.bridge.workers.app_only:
+            await self.clear_progress()
             return
 
         parts, parse_mode = self._format_parts(text)
@@ -84,6 +120,8 @@ class Replies:
 
         async def send() -> None:
             for part in parts:
+                if self.bridge.workers.app_only:
+                    return
                 message = await bot.send_message(
                     self.current_reply.chat_id,
                     part or " ",
@@ -97,19 +135,26 @@ class Replies:
             return
 
         log.info("telegram final sent: chat_id=%s message_ids=%s", self.current_reply.chat_id, sent_message_ids)
+        await self.clear_progress()
 
-        # Delete the old "Thinking…" message and any extra split messages.
-        for mid in [self.current_reply.main_message_id, *self.current_reply.extra_message_ids]:
+    async def clear_progress(self) -> None:
+        reply = self.current_reply
+        if not reply or not self.bridge.app:
+            return
+        ids = [reply.main_message_id, *reply.extra_message_ids]
+        reply.main_message_id = None
+        reply.extra_message_ids.clear()
+        for mid in ids:
             if mid is None:
                 continue
             try:
-                await bot.delete_message(self.current_reply.chat_id, mid)
+                await self.bridge.app.bot.delete_message(reply.chat_id, mid)
             except Exception:
                 pass
-        self.current_reply.extra_message_ids.clear()
 
     async def update_reply(self, text: str, force: bool = False) -> None:
-        if not self.current_reply or not self.bridge.app:
+        if (not self.current_reply or not self.bridge.app or self.bridge.workers.app_only
+                or self.current_reply.main_message_id is None):
             return
 
         now = asyncio.get_running_loop().time()
@@ -125,6 +170,8 @@ class Replies:
         bot = self.bridge.app.bot
 
         async def _edit() -> None:
+            if self.bridge.workers.app_only or self.current_reply.main_message_id is None:
+                return
             await bot.edit_message_text(
                 chat_id=self.current_reply.chat_id,
                 message_id=self.current_reply.main_message_id,
@@ -139,8 +186,13 @@ class Replies:
                     pass
             self.current_reply.extra_message_ids.clear()
             for part in parts[1:]:
+                if self.bridge.workers.app_only or self.current_reply.main_message_id is None:
+                    return
                 m = await bot.send_message(self.current_reply.chat_id, part, parse_mode=parse_mode)
                 self.current_reply.extra_message_ids.append(m.message_id)
+                if self.current_reply.main_message_id is None:
+                    await self.clear_progress()
+                    return
 
         await self._send_with_retry(_edit, is_final=False)
 
@@ -154,7 +206,9 @@ class Replies:
             try:
                 await sender()
             except RetryAfter as e:
-                await asyncio.sleep(float(e.retry_after))
+                if self.bridge.workers.app_only:
+                    return False
+                await asyncio.sleep(_retry_seconds(e))
                 await sender()
             return True
         except BadRequest as e:
@@ -187,29 +241,30 @@ class Replies:
         bot = self.bridge.app.bot
 
         try:
-            try:
-                for part in parts:
-                    await bot.send_message(
-                        self.current_reply.chat_id,
-                        part or " ",
-                        disable_notification=False,
-                    )
-            except RetryAfter as retry:
-                await asyncio.sleep(float(retry.retry_after))
-                for part in parts:
-                    await bot.send_message(
-                        self.current_reply.chat_id,
-                        part or " ",
-                        disable_notification=False,
-                    )
+            for part in parts:
+                if self.bridge.workers.app_only:
+                    break
+                try:
+                    await bot.send_message(self.current_reply.chat_id, part or " ", disable_notification=False)
+                except RetryAfter as retry:
+                    if self.bridge.workers.app_only:
+                        break
+                    await asyncio.sleep(_retry_seconds(retry))
+                    if self.bridge.workers.app_only:
+                        break
+                    await bot.send_message(self.current_reply.chat_id, part or " ", disable_notification=False)
             return True
         except Exception:
             log.exception("telegram final plain-text send failed; keeping thinking message")
             return False
 
-    async def send(self, bot: Any, text: str, **kwargs: Any) -> Any:
+    async def send(self, bot: Any, text: str, *, mirror: bool = True, **kwargs: Any) -> Any:
+        if mirror and text != "Thinking…":
+            self.bridge.workers.publish(self.bridge, "notice", text)
         header = self.bridge.session.message("")
         for part in chunks(text, 4096 - len(header)):
+            if self.bridge.workers.app_only:
+                return None
             message = await bot.send_message(self.bridge.main_chat_id, header + part, **kwargs)
         return message
 

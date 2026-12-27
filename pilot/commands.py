@@ -115,9 +115,10 @@ class Commands:
             for label in ("/" + command.name, command.alias)
             if label
         ]
+        extra = "".join(f"\n/{c.command} - {c.description}" for c in self.bridge.workers.extra_commands)
         await self.bridge.replies.send(
             context.bot,
-            HELP_TEXT,
+            HELP_TEXT + extra,
             reply_markup=InlineKeyboardMarkup(buttons),
         )
 

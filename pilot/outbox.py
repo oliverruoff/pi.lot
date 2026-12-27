@@ -51,14 +51,21 @@ class TelegramOutbox:
                 if "recipient" not in data:
                     session = data.get("session")
                     no = next((n for n, p in self.bridge.sessions.items() if p == session), None)
+                    if self.bridge.workers.app_only:
+                        await self.bridge.workers.app_file(self.bridge, file_path, no, caption)
+                        path.unlink(missing_ok=True)
+                        continue
                     caption = self.bridge.session.message(caption or "", no).rstrip()[:1024] or None
                 with file_path.open("rb") as f:
-                    await self.bridge.app.bot.send_document(
+                    sent = await self.bridge.app.bot.send_document(
                         chat_id,
                         document=f,
                         filename=file_path.name,
                         caption=caption,
                     )
+                if "recipient" not in data and getattr(sent, "document", None):
+                    self.bridge.workers.share_file(self.bridge, sent.document.file_id, file_path.name, session=no,
+                                                   size=getattr(sent.document, "file_size", None))
                 path.unlink(missing_ok=True)
             except Exception as e:
                 log.exception("failed to send Telegram request %s", path)

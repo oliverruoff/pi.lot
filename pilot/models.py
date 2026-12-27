@@ -26,3 +26,5 @@ class WorkItem:
     session_no: int | None = None
     manual: bool = True
     cronjob_notice: str = ""
+    invocation: str = ""
+    attachment: bool = False
