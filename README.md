@@ -12,6 +12,8 @@
 
 **pi.lot** connects the powerful [pi Coding Agent](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) to Telegram. Instead of working in a terminal, you simply chat with your bot — from anywhere, on any device. pi remains the same intelligent AI that writes code, researches, manages files, and handles complex tasks.
 
+An [optional native Android companion](android/README.md) shares the Telegram session queue. It is disabled by default. In the [Android chat](android/README.md#chat-and-commands), type `/` for command suggestions or use **⋮ → Im Chat suchen** to search recent messages, file captions and answers to agent questions.
+
 ## Contents
 
 - [What does pi.lot do?](#what-does-pilot-do)
@@ -235,6 +237,13 @@ pi.lot understands a few direct commands. Just type them in the chat:
 | `/adduser <name>` | Creates a single-use recipient invitation, valid for 24 hours |
 | `/users` | Lists contacts and pending invitations |
 | `/removeuser <name>` | Removes a contact or revokes an invitation |
+
+With the [optional Android companion](android/README.md#notifications), the
+owner can send `/toggle` in either chat to switch delivery. `/toggle app`
+keeps new prompts, progress, replies and files out of Telegram. `/toggle telegram`
+restores Telegram delivery and silences Android chat alerts. `/toggle status`
+shows the current choice. The setting persists across restarts. Telegram is
+the default and `/unpair` restores it.
 
 To send messages to someone else, use `/adduser Anna` and share the returned
 link with Anna. Once she opens it and presses **Start**, you can ask pi:

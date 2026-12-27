@@ -1,0 +1,148 @@
+package dev.pilot.chat
+
+import android.app.*
+import android.app.job.*
+import android.content.*
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
+import androidx.core.content.edit
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
+import okhttp3.*
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+
+@Suppress("DEPRECATION")
+internal fun Context.pairing(): SharedPreferences {
+    val key = MasterKey.Builder(this).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+    return EncryptedSharedPreferences.create(this, "pairing", key,
+        EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+}
+
+object ChatAlerts {
+    private const val CHAT_ID = 20
+    private const val JOB_ID = 2211
+    private val self = Person.Builder().setName("Du").build()
+
+    fun channels(context: Context) {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("connection", "Hintergrunddienst", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel("chat", "Nachrichten", NotificationManager.IMPORTANCE_HIGH))
+    }
+
+    fun schedule(context: Context, enabled: Boolean) {
+        // A rejected background job must never tear down the live chat.
+        try {
+            val jobs = context.getSystemService(JobScheduler::class.java)
+            if (!enabled) jobs.cancel(JOB_ID)
+            else if (jobs.getPendingJob(JOB_ID) == null) {
+                jobs.schedule(JobInfo.Builder(JOB_ID, ComponentName(context, MessageJob::class.java))
+                    .setPeriodic(TimeUnit.MINUTES.toMillis(15)).setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPersisted(true).build())
+            }
+        } catch (e: RuntimeException) {
+            Log.w("ChatAlerts", "Could not update background message job", e)
+        }
+    }
+
+    fun read(context: Context) {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        nm.cancel(CHAT_ID)
+        nm.activeNotifications.filter { it.tag == "session" }.forEach { nm.cancel(it.tag, it.id) }
+    }
+
+    fun builder(context: Context, channel: String): NotificationCompat.Builder {
+        val open = PendingIntent.getActivity(context, 0,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
+        return NotificationCompat.Builder(context, channel).setSmallIcon(R.drawable.message)
+            .setContentIntent(open).setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setColor(0xffbf5c24.toInt())
+    }
+
+    fun delivery(context: Context, data: JSONObject) {
+        // Older servers omit the field and deliver all new replies to the app.
+        Chat.appAlertsAfter = data.optLong("appAlertsAfter", 0L)
+        if (Chat.appAlertsAfter < 0) read(context)
+    }
+
+    fun incoming(context: Context, lines: List<Line>, last: Long) {
+        if (Chat.visible || last < 0) return
+        val cursor = maxOf(last, Chat.appAlertsAfter)
+        val fresh = lines.filter { it.id > cursor && it.role in listOf("assistant", "file", "panel") }
+        if (fresh.isNotEmpty()) post(context, fresh)
+    }
+
+    fun post(context: Context, lines: List<Line>) {
+        val nm = context.getSystemService(NotificationManager::class.java)
+        if (Chat.visible || Chat.appAlertsAfter < 0 || !nm.areNotificationsEnabled()) return
+        val previous = nm.activeNotifications.firstOrNull { it.id == CHAT_ID }?.notification
+        val style = previous?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
+            ?: NotificationCompat.MessagingStyle(self)
+        lines.takeLast(20).forEach {
+            val person = Person.Builder().setName("pi.lot · #${it.session}").setKey("pi-${it.session}").build()
+            style.addMessage(it.text.take(1200), it.ts * 1000, person)
+        }
+        val note = builder(context, "chat").setStyle(style).setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE).setNumber(style.messages.size).build()
+        if (!Chat.visible) nm.notify(CHAT_ID, note)
+    }
+}
+
+/** Reconcile the history cursor when Android has stopped the normal chat service. */
+class MessageJob : JobService() {
+    private val handler = Handler(Looper.getMainLooper())
+    private var socket: WebSocket? = null
+    private var current: JobParameters? = null
+
+    override fun onStartJob(params: JobParameters): Boolean {
+        if (Chat.visible || Chat.online) return false
+        val prefs = pairing()
+        val address = prefs.getString("url", null) ?: return false
+        val token = prefs.getString("token", null) ?: return false
+        current = params
+        val client = OkHttpClient.Builder().followRedirects(false).build()
+        socket = client.newWebSocket(Request.Builder().url(address).build(), object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) { webSocket.send(token) }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val (data, items) = runCatching {
+                    val data = JSONObject(text)
+                    val history = data.getJSONArray("history")
+                    data to List(history.length()) { Line(history.getJSONObject(it)) }
+                }.getOrNull() ?: return
+                handler.post {
+                    if (socket !== webSocket) return@post
+                    if (!Chat.online && !Chat.visible && prefs.getString("token", null) == token) {
+                        ChatAlerts.delivery(this@MessageJob, data)
+                        val last = prefs.getLong("last", -1)
+                        ChatAlerts.incoming(this@MessageJob, items, last)
+                        items.lastOrNull()?.let { prefs.edit { putLong("last", it.id) } }
+                    }
+                    finish(params)
+                }
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                handler.post { finish(params) }
+            }
+        })
+        handler.postDelayed({ finish(params) }, 30000)
+        return true
+    }
+
+    private fun finish(params: JobParameters) {
+        if (current !== params) return
+        onStopJob(params)
+        jobFinished(params, false)
+    }
+
+    override fun onStopJob(params: JobParameters): Boolean {
+        current = null
+        handler.removeCallbacksAndMessages(null)
+        socket?.cancel()
+        socket = null
+        return false
+    }
+}
