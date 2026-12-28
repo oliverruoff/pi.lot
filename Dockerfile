@@ -58,7 +58,8 @@ COPY pilot/requirements.txt ./
 # itself is upgraded here, plus a layer-cache bust so `pip install` actually runs.
 ARG CACHEBUST=unset
 RUN pip install --upgrade pip \
-    && pip install -r requirements.txt
+    && pip install -r requirements.txt \
+        -r /root/.pi/agent/skills/youtube-summarizer/requirements.txt
 COPY pilot ./pilot
 COPY entrypoint.sh /app/entrypoint.sh
 

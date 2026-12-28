@@ -180,7 +180,7 @@ Skills are extensions that give pi additional capabilities. The following skills
 | Skill | What it does | Required Settings |
 |-------|-------------|-------------------|
 | **memory** | Saves memories and information for you in `/workspace/memory` | None |
-| **youtube-summarizer** | Summarizes YouTube videos (if captions are available) | None |
+| **youtube-summarizer** | Summarizes YouTube videos from captions or local Whisper transcription and can create offline HTML comics | None. Whisper downloads its model on first use. |
 | **brave-search** | Searches the web and news | `BRAVE_SEARCH_API_KEY` |
 | **gmail-access** | Reads and searches your Gmail emails | `GMAIL_EMAIL`, `GMAIL_APP_PASSWORD` |
 | **home-assistant** | Controls your smart home (devices, automations) | `HOME_ASSISTANT_TOKEN` (optional `HOME_ASSISTANT_URL`) |
