@@ -546,6 +546,24 @@ class ChatTest {
         rule.onNodeWithText("Gerade angekommen").assertIsDisplayed()
     }
 
+    @Test fun silentSocketAllowsCatchUp() {
+        rule.runOnIdle {
+            ChatAlerts.lastReceived = 1000L
+            try {
+                assertFalse(ChatAlerts.needsCatchUp(61_000L)) // Chat is visible.
+                Chat.visible = false
+                assertFalse(ChatAlerts.needsCatchUp(2000L))
+                assertTrue(ChatAlerts.needsCatchUp(61_000L)) // Still marked online after sleep.
+                ChatAlerts.lastReceived = 61_100L
+                assertFalse(ChatAlerts.needsCatchUp(61_200L)) // Live traffic resumed during fetch.
+                Chat.online = false
+                assertTrue(ChatAlerts.needsCatchUp(61_200L))
+            } finally {
+                ChatAlerts.lastReceived = 0L
+            }
+        }
+    }
+
     @Test fun catchUpJobCanBeScheduledAfterConnecting() {
         val jobs = context.getSystemService(JobScheduler::class.java)
         ChatAlerts.schedule(context, false)

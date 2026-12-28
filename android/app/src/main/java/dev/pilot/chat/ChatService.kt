@@ -4,6 +4,7 @@ import android.app.*
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.runtime.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -145,13 +146,18 @@ class ChatService : Service() {
             forget("Verbindung getrennt")
             return START_NOT_STICKY
         }
-        if (intent?.action == "background" && Chat.paired) {
+        val background = Chat.paired && (intent?.action == "background" ||
+            (intent == null && !Chat.visible && getSharedPreferences("appearance", 0).getBoolean("instant", false)))
+        val foreground = if (background) {
             runCatching {
                 startForeground(1, ChatAlerts.builder(this, "connection")
                     .setContentTitle("pi.lot").setContentText("Direktempfang im Hintergrund")
                     .setOngoing(true).setSilent(true).build())
-            }
-        } else stopForeground(STOP_FOREGROUND_REMOVE)
+            }.isSuccess
+        } else {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            false
+        }
         if (intent?.hasExtra("code") == true) {
             address = intent.getStringExtra("url")!!
             code = intent.getStringExtra("code")!!
@@ -162,7 +168,7 @@ class ChatService : Service() {
             return START_NOT_STICKY
         }
         if (Chat.socket == null || code.isNotEmpty()) connect()
-        return START_NOT_STICKY
+        return if (foreground) START_STICKY else START_NOT_STICKY
     }
 
     private fun forget(reason: String) {
@@ -249,6 +255,7 @@ class ChatService : Service() {
     }
 
     private fun receive(data: JSONObject) {
+        ChatAlerts.lastReceived = SystemClock.elapsedRealtime()
         when {
             data.has("waiting") -> {
                 if (Chat.visible) android.widget.Toast.makeText(this,
@@ -348,7 +355,7 @@ class ChatService : Service() {
             val recent = JSONArray()
             Chat.lines.takeLast(50).filter { it.role != "draft" }.forEach { recent.put(it.snapshot()) }
             prefs.edit {
-                putLong("last", incoming.lastOrNull()?.id ?: 0)
+                putLong("last", if (data.has("history")) incoming.lastOrNull()?.id ?: 0 else maxOf(last, incoming.last().id))
                 putString("recent", recent.toString())
             }
         }

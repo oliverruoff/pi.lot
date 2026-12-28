@@ -5,6 +5,7 @@ import android.app.job.*
 import android.content.*
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
@@ -64,6 +65,12 @@ object ChatAlerts {
             .setColor(0xffbf5c24.toInt())
     }
 
+    // A suspended socket may still look online until its next ping times out.
+    var lastReceived = 0L
+
+    fun needsCatchUp(now: Long = SystemClock.elapsedRealtime()) =
+        !Chat.visible && (!Chat.online || lastReceived == 0L || now - lastReceived >= 60_000)
+
     fun delivery(context: Context, data: JSONObject) {
         // Older servers omit the field and deliver all new replies to the app.
         Chat.appAlertsAfter = data.optLong("appAlertsAfter", 0L)
@@ -95,14 +102,14 @@ object ChatAlerts {
     }
 }
 
-/** Reconcile the history cursor when Android has stopped the normal chat service. */
+/** Reconcile the history cursor if the live chat is stopped or silent. */
 class MessageJob : JobService() {
     private val handler = Handler(Looper.getMainLooper())
     private var socket: WebSocket? = null
     private var current: JobParameters? = null
 
     override fun onStartJob(params: JobParameters): Boolean {
-        if (Chat.visible || Chat.online) return false
+        if (!ChatAlerts.needsCatchUp()) return false
         val prefs = pairing()
         val address = prefs.getString("url", null) ?: return false
         val token = prefs.getString("token", null) ?: return false
@@ -118,27 +125,30 @@ class MessageJob : JobService() {
                 }.getOrNull() ?: return
                 handler.post {
                     if (socket !== webSocket) return@post
-                    if (!Chat.online && !Chat.visible && prefs.getString("token", null) == token) {
+                    if (ChatAlerts.needsCatchUp() && prefs.getString("token", null) == token) {
                         ChatAlerts.delivery(this@MessageJob, data)
                         val last = prefs.getLong("last", -1)
                         ChatAlerts.incoming(this@MessageJob, items, last)
-                        items.lastOrNull()?.let { prefs.edit { putLong("last", it.id) } }
+                        items.lastOrNull()?.takeIf { it.id > last }?.let { prefs.edit { putLong("last", it.id) } }
                     }
                     finish(params)
                 }
             }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                handler.post { finish(params, retry = code != 4001) }
+            }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                handler.post { finish(params) }
+                handler.post { finish(params, retry = true) }
             }
         })
-        handler.postDelayed({ finish(params) }, 30000)
+        handler.postDelayed({ finish(params, retry = true) }, 30000)
         return true
     }
 
-    private fun finish(params: JobParameters) {
+    private fun finish(params: JobParameters, retry: Boolean = false) {
         if (current !== params) return
         onStopJob(params)
-        jobFinished(params, false)
+        jobFinished(params, retry && ChatAlerts.needsCatchUp())
     }
 
     override fun onStopJob(params: JobParameters): Boolean {

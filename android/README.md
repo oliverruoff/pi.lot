@@ -110,7 +110,9 @@ contacts are unaffected. Alert filtering requires version 0.3.2 or later on ever
 
 The default has no ongoing connection notification. While Android allows the
 socket to run, replies arrive directly. A persisted JobScheduler task checks
-for missed replies about every 15 minutes after the service stops. Android
+for missed replies roughly every 15 minutes if the service has stopped or the
+live connection has received no events for at least a minute. Network failures
+request a retry with Android’s backoff policy. Android
 14+ requires `ACCESS_NETWORK_STATE` for this network-dependent job. A rejected
 job leaves the live chat connected. Doze,
 battery restrictions and VPN outages can extend this delay. After a force-stop,
@@ -122,7 +124,8 @@ visible. Switching to Telegram clears the app notification on the next sync.
 For quicker background
 delivery, **Benachrichtigungen → Direktempfang im Hintergrund** enables a
 foreground service. Android requires a service notification in this mode;
-it has a separate channel.
+it has a separate channel. In this mode the app asks Android to restart the
+service if its process is killed. Delivery at an exact time is not guaranteed.
 
 ## Browser and logins
 
