@@ -130,6 +130,46 @@ class ChatTest {
         File(context.cacheDir, "pilot.png").outputStream().use { sheet.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun tappingAnotherSessionsReplyRequiresConfirmation() {
+        screen()
+        fun tapReply(prefix: String) {
+            val point = rule.runOnIdle {
+                val view = markdownViews().first { it.text.startsWith(prefix) }
+                val xy = IntArray(2)
+                view.getLocationInWindow(xy)
+                androidx.compose.ui.geometry.Offset(xy[0] + 8f, xy[1] + view.lineHeight / 2f)
+            }
+            rule.onRoot().performTouchInput { click(point) }
+        }
+        tapReply("Gerne")
+        rule.onNodeWithText("Session wechseln?").assertDoesNotExist()
+        rule.onNodeWithText("Wie wird das Wetter?").performClick()
+        rule.onNodeWithText("Session wechseln?").assertDoesNotExist()
+        tapReply("Zürich")
+        rule.onNodeWithText("Abbrechen").performClick()
+        rule.runOnIdle { assertFalse(wire.sent.any { it.optString("op") == "message" }) }
+        tapReply("Zürich")
+        rule.onNodeWithText("Wechseln").performClick()
+        rule.runOnIdle {
+            assertEquals("/session 3", wire.sent.single { it.optString("op") == "message" }.getString("text"))
+            assertEquals(4, Chat.active) // Wait for the server to confirm.
+        }
+    }
+
+    @Test fun cronjobsMenuRequestsCurrentJobs() {
+        screen()
+        rule.onNodeWithContentDescription("Menü").performClick()
+        rule.onNodeWithText("Cronjobs").performClick()
+        rule.runOnIdle {
+            assertEquals("cronjobs", wire.sent.last().getString("op"))
+            Chat.cronjobs = JSONObject("""{"cronjobs":[{"name":"Wetter","schedule":"@daily","enabled":false,"prompt":"Wetter prüfen"}]}""")
+        }
+        rule.onNodeWithText("Wetter").assertIsDisplayed()
+        rule.onNodeWithText("Deaktiviert · @daily").assertIsDisplayed()
+        rule.onNodeWithText("Wetter prüfen").assertIsDisplayed()
+        rule.onNodeWithText("Schließen").performClick()
+    }
+
     @Test fun commandsAndStatus() {
         screen()
         rule.onAllNodesWithText("#4").assertCountEquals(3)
@@ -585,6 +625,11 @@ class ChatTest {
             val messages = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(note)?.messages
             messages?.map { it.text.toString() } == listOf("Eins", "Zwei")
         }
+        val note = manager.activeNotifications.single().notification
+        assertEquals(R.drawable.message, note.smallIcon.resId)
+        assertEquals(R.drawable.pilot, note.getLargeIcon()?.resId)
+        val messages = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(note)!!.messages
+        messages.forEach { assertEquals(R.drawable.pilot, it.person?.icon?.resId) }
         rule.runOnUiThread { Chat.visible = true; ChatAlerts.read(context) }
         rule.waitUntil(4000) { manager.activeNotifications.isEmpty() }
     }

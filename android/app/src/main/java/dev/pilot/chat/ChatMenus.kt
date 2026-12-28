@@ -19,6 +19,8 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
+import kotlinx.coroutines.delay
+import org.json.JSONObject
 
 internal fun matchingCommands(input: String, commands: List<Slash>): List<Slash> {
     if (!input.startsWith('/') || input.any { it.isWhitespace() }) return emptyList()
@@ -154,4 +156,33 @@ fun AlertsDialog(close: () -> Unit) {
             TextButton({ channel("chat") }) { Text("Chatnachrichten in Android öffnen") }
         }
     }, confirmButton = { TextButton(close) { Text("Fertig") } })
+}
+
+@Composable
+fun CronjobsDialog(close: () -> Unit) {
+    var failed by remember(Chat.online) { mutableStateOf(false) }
+    LaunchedEffect(Chat.online) {
+        if (Chat.transmit(JSONObject().put("op", "cronjobs"))) delay(10_000)
+        failed = Chat.cronjobs == null
+    }
+    val jobs = Chat.cronjobs?.optJSONArray("cronjobs")
+    AlertDialog(onDismissRequest = close, properties = secureDialog, title = { Text("Cronjobs") },
+        text = {
+            when {
+                Chat.cronjobs == null && !failed -> Text("Cronjobs werden geladen …")
+                jobs == null -> Text("Cronjobs konnten nicht geladen werden.")
+                jobs.length() == 0 -> Text("Keine Cronjobs vorhanden.")
+                else -> LazyColumn(Modifier.fillMaxWidth()) {
+                    items(jobs.length()) { index ->
+                        val job = jobs.getJSONObject(index)
+                        if (index > 0) HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                        Text(job.getString("name"), fontWeight = FontWeight.Bold)
+                        val state = if (job.optBoolean("enabled", true)) "Aktiv" else "Deaktiviert"
+                        Text("$state · ${job.getString("schedule")}", color = MaterialTheme.colorScheme.primary)
+                        Text(job.getString("prompt"), Modifier.padding(top = 4.dp))
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(close) { Text("Schließen") } })
 }

@@ -53,6 +53,7 @@ object Chat {
     var appAlertsAfter by mutableLongStateOf(0L)
     var commands by mutableStateOf(listOf<Slash>())
     var questions by mutableStateOf(mapOf<Int, Question>())
+    var cronjobs by mutableStateOf<JSONObject?>(null)
     var notice by mutableStateOf("")
     var scrollEpoch by mutableIntStateOf(0)
     private var sequence = 0L
@@ -107,6 +108,7 @@ object Chat {
         finishInput(false)
         lines = lines.filterNot { it.role == "draft" }
         questions = emptyMap()
+        cronjobs = null
         notice = ""
         Live.clear()
         Vault.clear()
@@ -253,6 +255,7 @@ class ChatService : Service() {
                     "#${data.getInt("session")} · ${data.getInt("waiting")} ausstehend", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
+            data.has("cronjobs") -> { Chat.cronjobs = data; return }
             data.has("cursor") -> return Live.cursor(data)
             data.has("fileEvent") -> return Attachments.event(this, data)
             data.has("vaultEntries") || data.has("vaultSecret") -> return Vault.receive(data)

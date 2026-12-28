@@ -166,6 +166,8 @@ private fun PilotHeader(chrome: Color, ink: Color, sessions: () -> Unit, menu: (
                 DropdownMenuItem({ Text("Passwort-Tresor") }, { expanded = false; openVault() },
                     leadingIcon = { Icon(Icons.Default.Lock, null) }, enabled = Chat.online)
                 DropdownMenuItem({ Text("Sessions") }, { expanded = false; sessions() }, leadingIcon = { Icon(Icons.Default.Forum, null) })
+                DropdownMenuItem({ Text("Cronjobs") }, { expanded = false; Chat.cronjobs = null; menu("cronjobs") },
+                    leadingIcon = { Icon(Icons.Default.Schedule, null) }, enabled = Chat.online)
                 DropdownMenuItem({ Text("Auftrag stoppen") }, { expanded = false; Chat.send("/stop") },
                     leadingIcon = { Icon(Icons.Default.StopCircle, null) }, enabled = Chat.online)
                 DropdownMenuItem({ Text("Gerät abmelden") }, { expanded = false; forget() },
@@ -498,6 +500,7 @@ fun Conversation(forget: () -> Unit) {
         onDismissRequest = { Chat.notice = "" }, properties = secureDialog, title = { Text("pi.lot") },
         text = { androidx.compose.foundation.text.selection.SelectionContainer { Text(Chat.notice) } },
         confirmButton = { TextButton({ Chat.notice = "" }) { Text("OK") } })
+    if (dialog == "cronjobs") CronjobsDialog { dialog = "" }
     if (dialog == "alerts") AlertsDialog { dialog = "" }
     if (dialog == "commands") CommandMenu({ dialog = "" }) { choose(it, false) }
     if (dialog == "style") AlertDialog(onDismissRequest = { dialog = "" }, title = { Text("Darstellung") },

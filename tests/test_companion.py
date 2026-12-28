@@ -713,3 +713,36 @@ async def test_owner_only_and_live_revocation(bridge):
             assert ws.close_code == 4001
             assert adapter.authenticate(token) is None
     adapter.db.close()
+
+
+@pytest.mark.asyncio
+async def test_cronjobs_read_only_snapshot(paired, tmp_path):
+    ws = AsyncMock()
+    path = tmp_path / "cronjobs.json"
+
+    async def fetch():
+        await paired.packet(ws, b'{"op":"cronjobs"}')
+        return json.loads(ws.send.await_args.args[0])["cronjobs"]
+
+    assert await fetch() == []
+    assert not path.exists()
+    job = dict(id="abc", name="", schedule="@daily", enabled=False, prompt="Wetter prüfen", last_status="private")
+    for data in ([job], {"cronjobs": [job]}):
+        path.write_text(json.dumps(data))
+        assert await fetch() == [dict(name="abc", schedule="@daily", enabled=False, prompt="Wetter prüfen")]
+        assert json.loads(path.read_text()) == data
+    path.write_text("{")
+    assert await fetch() is None
+
+
+@pytest.mark.asyncio
+async def test_message_can_switch_to_background_session(paired, bridge):
+    background = bridge.parallel_worker()
+    background.active_session_no = 7
+    bridge.sessions[7] = "background.jsonl"
+    bridge.workers.live.add(background)
+    ws = AsyncMock()
+    await paired.packet(ws, b'{"op":"message","text":"/session 7","request":1}')
+    assert bridge.workers.active is background
+    assert paired.sessions()["active"] == 7
+    assert json.loads(ws.send.await_args.args[0]) == {"queued": True, "request": 1}

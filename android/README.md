@@ -43,8 +43,11 @@ handlers and agent process.
 ## Chat and commands
 
 - Each bubble shows the time first, followed by a smaller pi session number.
-  Tap the pilot header to switch sessions. On screens at least 650 dp wide,
+  Tap the pilot header to switch sessions, or tap an agent reply from another
+  session and confirm the switch. On screens at least 650 dp wide,
   a sidebar shows the latest 50 sessions.
+- Open **Menü → Cronjobs** to view schedules (container time), prompts and
+  enabled state. The list is read-only and fetched from the companion each time.
   Android and Telegram share the active worker. Long-press a bubble to copy or
   share it. Markdown tables work in chat and in agent views. Swipe a wide
   table sideways to see its other columns. Copying preserves the Markdown.

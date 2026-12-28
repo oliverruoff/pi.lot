@@ -9,6 +9,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
 import androidx.core.content.edit
+import androidx.core.graphics.drawable.IconCompat
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import okhttp3.*
@@ -82,11 +83,13 @@ object ChatAlerts {
         val previous = nm.activeNotifications.firstOrNull { it.id == CHAT_ID }?.notification
         val style = previous?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
             ?: NotificationCompat.MessagingStyle(self)
+        val pilot = IconCompat.createWithResource(context, R.drawable.pilot)
         lines.takeLast(20).forEach {
-            val person = Person.Builder().setName("pi.lot · #${it.session}").setKey("pi-${it.session}").build()
+            val person = Person.Builder().setName("pi.lot · #${it.session}").setKey("pi-${it.session}")
+                .setIcon(pilot).build()
             style.addMessage(it.text.take(1200), it.ts * 1000, person)
         }
-        val note = builder(context, "chat").setStyle(style).setAutoCancel(true)
+        val note = builder(context, "chat").setLargeIcon(pilot.toIcon(context)).setStyle(style).setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE).setNumber(style.messages.size).build()
         if (!Chat.visible) nm.notify(CHAT_ID, note)
     }

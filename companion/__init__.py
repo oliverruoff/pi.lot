@@ -366,6 +366,20 @@ class Companion:
         except Exception:
             logging.getLogger(__name__).warning("Telegram mirror unavailable")
 
+    def cronjobs(self):
+        path = Path(self.bridge.cfg.data_dir) / "cronjobs.json"
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            jobs = data if isinstance(data, list) else data["cronjobs"]
+            if not isinstance(jobs, list):
+                raise ValueError()
+            return [{"name": job.get("name") or job["id"], "schedule": job["schedule"],
+                     "enabled": job.get("enabled", True), "prompt": job["prompt"]} for job in jobs]
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+
     async def packet(self, ws, raw):
         if isinstance(raw, str):
             return await self.route(ws, raw)
@@ -391,6 +405,9 @@ class Companion:
                 logging.getLogger(__name__).warning("Message failed: %s", type(exc).__name__)
                 return await ws.send(json.dumps(dict(error="Befehl fehlgeschlagen. Bitte Status prüfen.",
                                                      request=data["request"])))
+        if op == "cronjobs":
+            jobs = await asyncio.to_thread(self.cronjobs)
+            return await ws.send(json.dumps({"cronjobs": jobs}))
         if op == "commands":
             await self.menu.refresh(self.bridge.workers.active)
             return await ws.send(json.dumps({"commands": self.menu.items}))

@@ -117,7 +117,7 @@ private fun Markwon.parts(text: String, search: Regex?): List<MarkdownPart> = bu
 
 @Composable
 fun MarkdownText(text: String, markwon: Markwon, ink: Color, fontSize: TextUnit, pixel: Boolean,
-                 longPress: (() -> Unit)? = null, search: Regex? = null) {
+                 longPress: (() -> Unit)? = null, search: Regex? = null, tap: (() -> Unit)? = null) {
     val accent = MaterialTheme.colorScheme.primary
     val parts = remember(markwon, text, fontSize, pixel, ink, accent, search) { markwon.parts(text, search) }
     val minCell = with(LocalDensity.current) { fontSize.toDp() * (if (pixel) 4.5f else 5.75f) + 8.dp }
@@ -158,6 +158,10 @@ fun MarkdownText(text: String, markwon: Markwon, ink: Color, fontSize: TextUnit,
                 it.setTextColor(ink.toArgb())
                 it.setLinkTextColor(accent.toArgb())
                 if (it.tag !== content) { markwon.setParsedMarkdown(it, content); it.tag = content }
+                // LinkMovementMethod selects the link on press and clears selection on plain text.
+                if (tap != null) it.setOnClickListener { v ->
+                    if ((v as TextView).selectionStart < 0) tap()
+                }
                 it.setOnLongClickListener { longPress?.invoke(); longPress != null }
             })
         }
@@ -181,11 +185,25 @@ fun Bubble(line: Line, time: String, markwon: Markwon, dark: Boolean, pixel: Boo
     val shape = RoundedCornerShape(18.dp, 18.dp, if (mine) 5.dp else 18.dp, if (mine) 18.dp else 5.dp)
     var actions by remember { mutableStateOf(false) }
     val show = { actions = true }
+    var confirm by remember(line.session, Chat.active, Chat.online) { mutableStateOf(false) }
+    val tap = {
+        if (Chat.online && line.session > 0 && line.session != Chat.active &&
+            (line.role == "assistant" || live || line.role == "file")) confirm = true
+    }
+    if (confirm) {
+        val title = Chat.sessions[line.session]?.takeUnless { it.isBlank() || it == "Untitled" }
+        AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Session wechseln?") },
+            text = { Text("Zu Session #${line.session}${title?.let { " „$it“" }.orEmpty()} wechseln?") },
+            confirmButton = {
+                TextButton({ confirm = false; Chat.send("/session ${line.session}") }) { Text("Wechseln") }
+            },
+            dismissButton = { TextButton({ confirm = false }) { Text("Abbrechen") } })
+    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
         Box(Modifier.fillMaxWidth(.88f).wrapContentWidth(if (mine) Alignment.End else Alignment.Start)) {
             Column(Modifier.shadow(1.5.dp, shape).background(Brush.linearGradient(colors))
                 .then(if (selected) Modifier.border(2.dp, if (mine || dark) highlight else Color(0xffb24812), shape) else Modifier)
-                .combinedClickable(onClick = {}, onLongClick = show)
+                .combinedClickable(onClick = tap, onLongClick = show)
                 .then(if (search == null) Modifier.animateContentSize(spring(dampingRatio = .92f, stiffness = 610f)) else Modifier)
                 .padding(horizontal = 12.dp, vertical = 7.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -221,7 +239,7 @@ fun Bubble(line: Line, time: String, markwon: Markwon, dark: Boolean, pixel: Boo
                                         fontSize = fontSize, lineHeight = fontSize * 1.19f))
                             }
                         }
-                        else -> MarkdownText(item.text, markwon, ink, fontSize, pixel, show, search)
+                        else -> MarkdownText(item.text, markwon, ink, fontSize, pixel, show, search, tap)
                     }
                 }
             }
