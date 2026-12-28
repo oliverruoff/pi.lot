@@ -52,17 +52,22 @@ class Sessions:
 
     async def switch(self, arg: str, context: ContextTypes.DEFAULT_TYPE) -> None:
         no_str = arg.strip()
-        if not no_str.isdigit() or int(no_str) not in self.bridge.sessions:
+        if not no_str.isdecimal() or len(no_str) > 18:
             await self.bridge.replies.send(context.bot, "Usage: /session <id>")
             return
 
-        live = self.bridge.workers.find(int(no_str))
+        no = int(no_str)
+        if no not in self.bridge.sessions:
+            await self.bridge.replies.send(context.bot, f"Session #{no} not found. Use /sessions to list available sessions.")
+            return
+
+        live = self.bridge.workers.find(no)
         if live:
             self.bridge.workers.select(live)
             await live.replies.send(context.bot, f"Switched to session {no_str}.")
             return
 
-        item = WorkItem("", command="/session", session_no=int(no_str))
+        item = WorkItem("", command="/session", session_no=no)
         await self.bridge.ui.cancel()
         await self.bridge.jobs.enqueue(item, context)
 
@@ -162,16 +167,34 @@ class Sessions:
         active_session_no = self.bridge.active_session_no
         return sessions.get(active_session_no or -1)
 
+    def _register(self, paths: list[Path]) -> dict[int, str]:
+        # pi only writes a file after the first message. Keep even unused numbers
+        # reserved so a restart never redirects an old chat bubble to another file.
+        directory = Path(self.bridge.cfg.data_dir) / "pi-sessions"
+        directory.mkdir(parents=True, exist_ok=True)
+        index = directory / "session-numbers.json"
+        numbers = json.loads(index.read_text(encoding="utf-8")) if index.exists() else {}
+        if any(type(n) is not int or n < 1 for n in numbers.values()) or len(set(numbers.values())) != len(numbers):
+            raise ValueError("Invalid pi session number index")
+        highest = max(max(numbers.values(), default=0), max(self.bridge.sessions, default=0))
+        original_size = len(numbers)
+        added = {}
+        for path in paths:
+            key = path.name if path.parent == directory else str(path)
+            if key not in numbers:
+                highest += 1
+                numbers[key] = highest
+            added[numbers[key]] = str(path)
+        if len(numbers) != original_size:
+            tmp = index.with_suffix(".tmp")
+            tmp.write_text(json.dumps(numbers) + "\n", encoding="utf-8")
+            tmp.replace(index)
+        self.bridge.sessions.update(added)
+        return added
+
     def load(self) -> None:
-        try:
-            session_dir = Path(self.bridge.cfg.data_dir) / "pi-sessions"
-            if not session_dir.exists():
-                return
-            for path in sorted(session_dir.glob("*.jsonl")):
-                no = max(self.bridge.sessions.keys(), default=0) + 1
-                self.bridge.sessions[no] = str(path)
-        except Exception:
-            log.exception("failed to load sessions at startup")
+        directory = Path(self.bridge.cfg.data_dir) / "pi-sessions"
+        self._register(sorted(directory.glob("*.jsonl")))
 
     async def remember_current(self, make_active: bool = True) -> int | None:
         try:
@@ -189,8 +212,7 @@ class Sessions:
                     self.bridge.active_session_no = no
                 return no
 
-        no = max(self.bridge.sessions.keys(), default=0) + 1
-        self.bridge.sessions[no] = path
+        (no,) = self._register([Path(path)])
         if make_active:
             self.bridge.active_session_no = no
         return no
