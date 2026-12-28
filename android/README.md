@@ -1,4 +1,4 @@
-# pi.lot for Android · 0.3.7 preview
+# pi.lot for Android · 0.3.8 preview
 
 The native client in `android/` and the WebSocket adapter in `companion/`
 are optional. The regular Dockerfile and `pilot/requirements.txt` include
@@ -42,6 +42,13 @@ handlers and agent process.
 
 ## Chat and commands
 
+- At the newest message, start a fresh upward drag. The circle above the
+  composer fills as the conversation lifts. Pull back or release early to
+  cancel. Filling the circle sends `/new` once and keeps your unsent draft.
+  Scrolling down through older messages cannot trigger it.
+- The default airfield in **Darstellung** runs a seamless 96-second loop at
+  24 fps. The windsock, clouds, airship and light move independently. Custom
+  photos and the solid background stay still.
 - Each bubble shows the time first, followed by a smaller pi session number.
   Tap the pilot header to switch sessions, or tap an agent reply from another
   session and confirm the switch. On screens at least 650 dp wide,

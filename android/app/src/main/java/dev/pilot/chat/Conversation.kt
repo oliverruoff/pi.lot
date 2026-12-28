@@ -26,7 +26,6 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.*
 import androidx.compose.ui.platform.*
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.*
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,8 +80,7 @@ private fun Wallpaper(value: String, dark: Boolean) {
     when {
         value == "plain" -> Box(fill.background(if (dark) Color(0xff112837) else Color(0xffdbe9ee)))
         custom != null -> Image(custom!!, null, fill, contentScale = ContentScale.Crop)
-        else -> Image(painterResource(R.drawable.airfield), null, fill, contentScale = ContentScale.Crop,
-            alignment = BiasAlignment(.55f, .4f))
+        else -> AirfieldWallpaper(fill)
     }
     Box(fill.background(Color(0xff0f2333).copy(alpha = if (dark) .4f else .08f)))
 }
@@ -250,7 +248,7 @@ private fun BoxScope.ScrollingDate(scroll: LazyListState, header: Dp, lines: Lis
 
 @Composable
 private fun BoxScope.Timeline(top: Dp, footer: Dp, dark: Boolean, pixel: Boolean, fontSize: TextUnit,
-                              searching: Boolean, closeSearch: () -> Unit) {
+                              searching: Boolean, allowPull: Boolean, closeSearch: () -> Unit) {
     val scroll = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -320,7 +318,9 @@ private fun BoxScope.Timeline(top: Dp, footer: Dp, dark: Boolean, pixel: Boolean
         scroll.interactionSource.interactions.first { it is DragInteraction.Start }
         centering.cancel()
     }
-    LazyColumn(Modifier.fillMaxSize().testTag("timeline").fadedEdges(header - 6.dp, footer - 3.dp),
+    val pull = rememberSessionPull(scroll, allowPull && leading == 0 && newest != null && login == null)
+    LazyColumn(Modifier.fillMaxSize().testTag("timeline").then(pull.modifier)
+        .fadedEdges(header - 6.dp, footer - 3.dp).liftForSessionPull(pull),
         state = scroll, reverseLayout = true,
         contentPadding = PaddingValues(9.dp, header, 9.dp, footer),
         verticalArrangement = Arrangement.spacedBy(5.dp, Alignment.Bottom)) {
@@ -368,6 +368,7 @@ private fun BoxScope.Timeline(top: Dp, footer: Dp, dark: Boolean, pixel: Boolean
             }
         }
     }
+    SessionPullIndicator(pull, Modifier.align(Alignment.BottomCenter).padding(bottom = footer + 12.dp))
     if (searching) SearchControls(query, { query = it }, position, hits.size,
         { delta -> target = hits[(position + delta).mod(hits.size)].bubble },
         { searchHeight = it }, closeSearch)
@@ -469,7 +470,7 @@ fun Conversation(forget: () -> Unit) {
             Wallpaper(wallpaper, dark)
             WithPanelPages {
                 Box(Modifier.fillMaxSize().imePadding().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
-                    Timeline(top, footer, dark, pixel, fontSize, searching) { dialog = "" }
+                    Timeline(top, footer, dark, pixel, fontSize, searching, allowPull = dialog.isEmpty()) { dialog = "" }
                     if (!searching) {
                         PilotHeader(chrome, ink, sessions, { dialog = it }, forget)
                         PromptBar(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(6.dp)

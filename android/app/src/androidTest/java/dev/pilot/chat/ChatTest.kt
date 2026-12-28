@@ -18,7 +18,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -195,6 +197,62 @@ class ChatTest {
         rule.onNodeWithText("Flugplan wird geprüft …").assertIsDisplayed()
         rule.onNodeWithText("Thinking", substring = true).assertDoesNotExist()
         rule.onNodeWithText("In der Warteschlange").assertDoesNotExist()
+    }
+
+    @Test fun sessionPullReversesCancelsAndStartsOnceAtThreshold() {
+        rule.runOnUiThread { Chat.input = "Entwurf" }
+        screen()
+        val list = rule.onNodeWithTag("timeline")
+        val indicator = rule.onNodeWithTag("sessionPull")
+        fun drag(y: Int) = list.performTouchInput { moveBy(Offset(0f, y.dp.toPx()), 100) }
+        fun progress() = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
+            useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
+        list.performTouchInput { down(center) }
+        drag(-80)
+        indicator.assertIsDisplayed()
+        val initial = progress()
+        assertTrue(initial > 0f && initial < 1f)
+        capture("session-pull")
+        drag(32)
+        assertTrue(progress() < initial)
+        drag(48)
+        indicator.assertDoesNotExist()
+        list.performTouchInput { up() }
+        list.performTouchInput { down(center) }
+        drag(-72)
+        indicator.assertIsDisplayed()
+        list.performTouchInput { up() }
+        indicator.assertDoesNotExist()
+        rule.runOnIdle { assertTrue(wire.sent.isEmpty()) }
+
+        list.performTouchInput { down(center) }
+        drag(-80)
+        drag(-66)
+        rule.runOnIdle { assertEquals("/new", wire.sent.single().getString("text")) }
+        drag(100)
+        drag(-130)
+        list.performTouchInput { up() }
+        indicator.assertDoesNotExist()
+        rule.runOnIdle {
+            assertEquals(1, wire.sent.size)
+            assertEquals("Entwurf", Chat.input)
+        }
+    }
+
+    @Test fun scrollingToTheEndOfflineAndSearchCannotStartSessions() {
+        rule.runOnUiThread { Chat.lines = List(48) { Line(it + 1L, 4, "user", "Zeile $it", now) } }
+        screen()
+        val list = rule.onNodeWithTag("timeline")
+        list.performScrollToIndex(2)
+        list.performTouchInput { swipeUp() }
+        rule.onNodeWithText("Zeile 47").assertIsDisplayed()
+        rule.runOnIdle { Chat.online = false }
+        list.performTouchInput { swipeUp() }
+        rule.runOnIdle { Chat.online = true }
+        rule.onNodeWithContentDescription("Menü").performClick()
+        rule.onNodeWithText("Im Chat suchen").performClick()
+        list.performTouchInput { swipeUp() }
+        rule.runOnIdle { assertTrue(wire.sent.none { it.optString("text") == "/new" }) }
     }
 
     @Test fun returnsToBottomOnSend() {
