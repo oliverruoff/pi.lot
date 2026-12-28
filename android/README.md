@@ -1,4 +1,4 @@
-# pi.lot for Android · 0.3.5 preview
+# pi.lot for Android · 0.3.6 preview
 
 The native client in `android/` and the WebSocket adapter in `companion/`
 are optional. The regular Dockerfile and `pilot/requirements.txt` include
@@ -118,7 +118,8 @@ job leaves the live chat connected. Doze,
 battery restrictions and VPN outages can extend this delay. After a force-stop,
 open the app again. There is no external push service.
 
-In app mode, background replies accumulate in one Android conversation notification.
+In app mode, replies share one standard Android notification. Expand it to
+see earlier replies with their session numbers, newest first.
 Opening the app clears it and suppresses further chat notifications while
 visible. Switching to Telegram clears the app notification on the next sync.
 For quicker background

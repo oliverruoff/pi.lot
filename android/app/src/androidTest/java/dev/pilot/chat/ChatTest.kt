@@ -1,5 +1,6 @@
 package dev.pilot.chat
 
+import android.app.Notification
 import android.app.NotificationManager
 import android.app.job.JobScheduler
 import android.content.ClipboardManager
@@ -637,17 +638,18 @@ class ChatTest {
         rule.runOnUiThread { Chat.visible = false }
         ChatAlerts.incoming(context, listOf(first), 9)
         rule.waitUntil(4000) { manager.activeNotifications.size == 1 }
+        val single = manager.activeNotifications.single().notification
+        assertEquals(R.drawable.message, single.smallIcon.resId)
+        assertNull(single.getLargeIcon())
+        assertNull(NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(single))
+        assertEquals("pi.lot · #4", single.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Eins", single.extras.getString(Notification.EXTRA_TEXT))
         ChatAlerts.incoming(context, listOf(first, second), 10)
-        rule.waitUntil(4000) {
-            val note = manager.activeNotifications.singleOrNull()?.notification ?: return@waitUntil false
-            val messages = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(note)?.messages
-            messages?.map { it.text.toString() } == listOf("Eins", "Zwei")
-        }
+        rule.waitUntil(4000) { manager.activeNotifications.singleOrNull()?.notification?.number == 2 }
         val note = manager.activeNotifications.single().notification
-        assertEquals(R.drawable.message, note.smallIcon.resId)
-        assertEquals(R.drawable.pilot, note.getLargeIcon()?.resId)
-        val messages = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(note)!!.messages
-        messages.forEach { assertEquals(R.drawable.pilot, it.person?.icon?.resId) }
+        assertEquals("pi.lot · #3", note.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Zwei", note.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("Zwei\n\npi.lot · #4\nEins", note.extras.getString(Notification.EXTRA_BIG_TEXT))
         rule.runOnUiThread { Chat.visible = true; ChatAlerts.read(context) }
         rule.waitUntil(4000) { manager.activeNotifications.isEmpty() }
     }
@@ -668,8 +670,7 @@ class ChatTest {
         }
         rule.waitUntil(4000) {
             val note = manager.activeNotifications.singleOrNull()?.notification ?: return@waitUntil false
-            NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(note)
-                ?.messages?.map { it.text.toString() } == listOf("App")
+            note.extras.getString(Notification.EXTRA_BIG_TEXT) == "App"
         }
         rule.runOnUiThread { ChatAlerts.delivery(context, JSONObject().put("appAlertsAfter", -1)) }
         rule.waitUntil(4000) { manager.activeNotifications.isEmpty() }

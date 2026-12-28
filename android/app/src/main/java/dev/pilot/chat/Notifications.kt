@@ -8,9 +8,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
-import androidx.core.app.Person
 import androidx.core.content.edit
-import androidx.core.graphics.drawable.IconCompat
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import okhttp3.*
@@ -28,7 +26,6 @@ internal fun Context.pairing(): SharedPreferences {
 object ChatAlerts {
     private const val CHAT_ID = 20
     private const val JOB_ID = 2211
-    private val self = Person.Builder().setName("Du").build()
 
     fun channels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
@@ -87,17 +84,24 @@ object ChatAlerts {
     fun post(context: Context, lines: List<Line>) {
         val nm = context.getSystemService(NotificationManager::class.java)
         if (Chat.visible || Chat.appAlertsAfter < 0 || !nm.areNotificationsEnabled()) return
+        val latest = lines.lastOrNull() ?: return
         val previous = nm.activeNotifications.firstOrNull { it.id == CHAT_ID }?.notification
-        val style = previous?.let { NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(it) }
-            ?: NotificationCompat.MessagingStyle(self)
-        val pilot = IconCompat.createWithResource(context, R.drawable.pilot)
-        lines.takeLast(20).forEach {
-            val person = Person.Builder().setName("pi.lot · #${it.session}").setKey("pi-${it.session}")
-                .setIcon(pilot).build()
-            style.addMessage(it.text.take(1200), it.ts * 1000, person)
-        }
-        val note = builder(context, "chat").setLargeIcon(pilot.toIcon(context)).setStyle(style).setAutoCancel(true)
-            .setCategory(NotificationCompat.CATEGORY_MESSAGE).setNumber(style.messages.size).build()
+        // Use the standard app icon slot. One UI reserves it for an avatar in MessagingStyle.
+        fun title(line: Line) = "pi.lot · #${line.session}"
+        val text = latest.text.take(1200)
+        val expanded = buildString {
+            append(text)
+            for (line in lines.takeLast(20).dropLast(1).asReversed()) {
+                append("\n\n${title(line)}\n${line.text.take(1200)}")
+            }
+            previous?.extras?.let { extras ->
+                val earlier = extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: return@let
+                append("\n\n${extras.getCharSequence(Notification.EXTRA_TITLE)}\n$earlier")
+            }
+        }.take(5000)
+        val note = builder(context, "chat").setContentTitle(title(latest)).setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(expanded)).setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE).setNumber((previous?.number ?: 0) + lines.size).build()
         if (!Chat.visible) nm.notify(CHAT_ID, note)
     }
 }
