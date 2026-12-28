@@ -7,6 +7,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.edit
 import androidx.security.crypto.EncryptedSharedPreferences
@@ -75,9 +76,15 @@ object ChatAlerts {
     }
 
     fun incoming(context: Context, lines: List<Line>, last: Long) {
-        if (Chat.visible || last < 0) return
+        if (last < 0 || Chat.appAlertsAfter < 0) return
         val cursor = maxOf(last, Chat.appAlertsAfter)
-        val fresh = lines.filter { it.id > cursor && it.role in listOf("assistant", "file", "panel") }
+        if (Chat.visible) {
+            lines.lastOrNull { it.id > cursor && it.role == "startup" }?.let {
+                Toast.makeText(context, it.text, Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+        val fresh = lines.filter { it.id > cursor && it.role in listOf("assistant", "file", "panel", "startup") }
         if (fresh.isNotEmpty()) post(context, fresh)
     }
 

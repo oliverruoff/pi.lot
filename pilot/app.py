@@ -139,14 +139,18 @@ class PilotApp:
             log.exception("failed to register Telegram command suggestions")
         await self.app.updater.start_polling()  # type: ignore[union-attr]
 
-        if self.main_chat_id is not None and not self.workers.app_only:
+        await self._announce_start()
+        log.info("pi.lot started; waiting for first Telegram user")
+        await asyncio.Event().wait()
+
+    async def _announce_start(self) -> None:
+        if self.workers.app_only:
+            self.workers.publish(self, "startup", "pi.lot started")
+        elif self.main_chat_id is not None:
             await self.app.bot.send_message(
                 self.main_chat_id,
                 self.session.message("pi.lot started.", self.active_session_no),
             )
-
-        log.info("pi.lot started; waiting for first Telegram user")
-        await asyncio.Event().wait()
 
     async def on_update(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         # A prompt sent immediately after /async belongs to the new worker.

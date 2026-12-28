@@ -628,6 +628,24 @@ class ChatTest {
         }
     }
 
+    @Test fun startupAlertOnlyOnce() {
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            instrument.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        val history = listOf(Line(10, 4, "startup", "pi.lot started", now))
+        rule.runOnUiThread {
+            Chat.visible = false
+            ChatAlerts.incoming(context, history, -1)
+            ChatAlerts.incoming(context, history, 10)
+            assertTrue(manager.activeNotifications.isEmpty())
+            ChatAlerts.incoming(context, history, 9)
+        }
+        rule.waitUntil(4000) { manager.activeNotifications.size == 1 }
+        val note = manager.activeNotifications.single().notification
+        assertEquals("pi.lot started", note.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("chat", note.channelId)
+        assertEquals(0, note.flags and Notification.FLAG_ONGOING_EVENT)
+    }
+
     @Test fun continuingChatNotification() {
         val permission = android.Manifest.permission.POST_NOTIFICATIONS
         if (android.os.Build.VERSION.SDK_INT >= 33) instrument.uiAutomation.grantRuntimePermission(context.packageName, permission)

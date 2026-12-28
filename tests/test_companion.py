@@ -746,3 +746,23 @@ async def test_message_can_switch_to_background_session(paired, bridge):
     assert bridge.workers.active is background
     assert paired.sessions()["active"] == 7
     assert json.loads(ws.send.await_args.args[0]) == {"queued": True, "request": 1}
+
+
+@pytest.mark.asyncio
+async def test_startup_is_recorded_once_across_reconnects(paired, bridge):
+    await paired.toggle("app")
+    await bridge._announce_start()
+    bridge.app.bot.send_message.assert_not_awaited()
+    async with serve(paired.connect, "127.0.0.1", 0) as server:
+        url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        key = paired.issue_code()
+        for _ in range(2):
+            async with connect(url, proxy=None) as ws:
+                await ws.send(key)
+                data = json.loads(await ws.recv())
+                key = data.get("token", key)
+                assert [(m["role"], m["text"]) for m in data["history"]] == [("startup", "pi.lot started")]
+    await paired.toggle("telegram")
+    await bridge._announce_start()
+    bridge.app.bot.send_message.assert_awaited_once()
+    assert paired.db.execute("SELECT COUNT(*) FROM messages WHERE role='startup'").fetchone()[0] == 1
