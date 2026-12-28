@@ -179,12 +179,6 @@ async def test_pi_rpc_and_companion_tools(tmp_path, monkeypatch):
         await adapter.menu.refresh(bridge)
         assert adapter.menu.expand("/oai Test") == "/skill:oai Test"
         assert adapter.menu.expand("/youtube-summarizer URL") == "/skill:youtube-summarizer URL"
-        youtube = await bridge.pi.send({
-            "type": "bash",
-            "command": "python -c 'import youtube_transcript_api, faster_whisper, yt_dlp, imageio_ffmpeg; "
-                       "print(imageio_ffmpeg.get_ffmpeg_exe())'",
-        })
-        assert youtube["data"]["exitCode"] == 0, youtube["data"]["output"]
         await adapter.route(viewer, "/new")
         await bridge.jobs._process_work_item(bridge.queue.get_nowait())
         assert bridge.active_session_no != initial

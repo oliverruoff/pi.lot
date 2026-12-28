@@ -57,9 +57,10 @@ COPY pilot/requirements.txt ./
 # pinned versions in pilot/requirements.txt must be respected. Only the pip CLI
 # itself is upgraded here, plus a layer-cache bust so `pip install` actually runs.
 ARG CACHEBUST=unset
+# faster-whisper 1.2.1 passes metadata_errors to av.open, which PyAV 19 rejects.
 RUN pip install --upgrade pip \
     && pip install -r requirements.txt \
-        -r /root/.pi/agent/skills/youtube-summarizer/requirements.txt
+        -r /root/.pi/agent/skills/youtube-summarizer/requirements.txt "av<19"
 COPY pilot ./pilot
 COPY entrypoint.sh /app/entrypoint.sh
 
