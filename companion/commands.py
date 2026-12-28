@@ -6,23 +6,24 @@ import logging
 
 from telegram import BotCommand
 
-from pilot.commands import COMMANDS, ROUTES
+from pilot.commands import APP_COMMANDS, COMMANDS, ROUTES
 
 
 TOGGLE = BotCommand("toggle", "Benachrichtigungen zwischen Telegram und pi.lot App umschalten")
 
 
 class CommandMenu:
-    def __init__(self):
+    def __init__(self, android_only=False):
+        self.android_only = android_only
         self.skills = {}
         self.extensions = set()
         self.items = self._bridge_commands()
 
-    @staticmethod
-    def _bridge_commands():
-        return [dict(name="/toggle", usage="[app|telegram|status]", description=TOGGLE.description)] + [
+    def _bridge_commands(self):
+        toggle = dict(name="/toggle", usage="[app|telegram|status]", description=TOGGLE.description)
+        return ([] if self.android_only else [toggle]) + [
             dict(name="/" + c.name, usage=c.usage.strip(), description=c.description, alias=c.alias)
-            for c in COMMANDS
+            for c in (APP_COMMANDS if self.android_only else COMMANDS)
         ]
 
     async def refresh(self, worker):

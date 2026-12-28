@@ -70,6 +70,7 @@ object ChatAlerts {
         !Chat.visible && (!Chat.online || lastReceived == 0L || now - lastReceived >= 60_000)
 
     fun delivery(context: Context, data: JSONObject) {
+        Chat.androidOnly = data.optBoolean("androidOnly")
         // Older servers omit the field and deliver all new replies to the app.
         Chat.appAlertsAfter = data.optLong("appAlertsAfter", 0L)
         if (Chat.appAlertsAfter < 0) read(context)

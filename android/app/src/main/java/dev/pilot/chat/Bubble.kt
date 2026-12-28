@@ -175,9 +175,20 @@ fun Bubble(line: Line, time: String, markwon: Markwon, dark: Boolean, pixel: Boo
     val mine = line.role.startsWith("user")
     val live = line.role == "draft"
     val context = LocalContext.current
-    val ink = if (mine || dark) Color(0xfffff8e9) else Color(0xff172c38)
-    val accent = if (mine) Color(0xffffe7bd) else if (dark) Color(0xffffbd78) else Color(0xff93501f)
+    val ink = when {
+        line.waiting && !dark -> Color(0xff38342f)
+        mine || dark -> Color(0xfffff8e9)
+        else -> Color(0xff172c38)
+    }
+    val accent = when {
+        line.waiting -> if (dark) Color(0xffe6dbcd) else Color(0xff66594a)
+        mine -> Color(0xffffe7bd)
+        dark -> Color(0xffffbd78)
+        else -> Color(0xff93501f)
+    }
     val colors = when {
+        line.waiting && dark -> listOf(Color(0xff554f49), Color(0xff413e3a))
+        line.waiting -> listOf(Color(0xffefeae2), Color(0xffe1dbd1))
         mine -> listOf(Color(0xffbd5620), Color(0xffa34118))
         dark -> listOf(Color(0xfa20394b), Color(0xfa1a3040))
         else -> listOf(Color(0xfffff9ed), Color(0xfffff4de))
@@ -210,8 +221,13 @@ fun Bubble(line: Line, time: String, markwon: Markwon, dark: Boolean, pixel: Boo
                     Text(time, color = accent, fontSize = 11.sp, lineHeight = 14.sp,
                         fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.width(9.dp))
-                    Text("#${line.session}", color = ink.copy(.6f), fontSize = 10.sp, lineHeight = 14.sp)
-                    if (mine) Icon(Icons.Default.DoneAll, null, Modifier.padding(start = 4.dp).size(13.dp), tint = accent)
+                    Text("#${line.session}", color = if (line.waiting) accent else ink.copy(.6f),
+                        fontSize = 10.sp, lineHeight = 14.sp)
+                    if (line.waiting) {
+                        Icon(Icons.Default.Schedule, null, Modifier.padding(start = 9.dp, end = 4.dp).size(13.dp), tint = accent)
+                        Text("In der Warteschlange", color = accent, fontSize = 11.sp, lineHeight = 14.sp,
+                            fontWeight = FontWeight.SemiBold)
+                    } else if (mine) Icon(Icons.Default.DoneAll, null, Modifier.padding(start = 4.dp).size(13.dp), tint = accent)
                     if (live) Dots(accent)
                 }
                 if (!live || line.text.isNotBlank()) Spacer(Modifier.height(2.dp))

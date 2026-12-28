@@ -17,14 +17,23 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 data class Line(val id: Long, val session: Int, val role: String, val text: String, val ts: Long,
-    val size: Long = 0, val phase: String = "", val detail: String = "",
-    val bubble: String = if (id > 0) "m$id" else "d$session-${System.nanoTime()}") {
+    val size: Long = 0, val phase: String = "", val detail: String = "", val queueId: String = "",
+    val telegramOnly: Boolean = false,
+    val bubble: String = when {
+        queueId.isNotEmpty() -> "q$queueId"
+        id > 0 -> "m$id"
+        else -> "d$session-${System.nanoTime()}"
+    }) {
     constructor(obj: JSONObject) : this(obj.optLong("id"), obj.getInt("session"),
         obj.getString("role"), obj.getString("text"), obj.getLong("ts"), obj.optLong("size"),
-        obj.optString("phase"), obj.optString("detail"))
+        obj.optString("phase"), obj.optString("detail"), obj.opt("queueId") as? String ?: "",
+        obj.optBoolean("telegramOnly"))
+
+    val waiting get() = id == 0L && queueId.isNotEmpty()
 
     fun snapshot(): JSONObject = JSONObject().put("id", id).put("session", session).put("role", role)
         .put("text", text.take(4096)).put("ts", ts).put("size", size).put("detail", detail.take(4096))
+        .apply { if (telegramOnly) put("telegramOnly", true) }
 }
 
 data class Slash(val name: String, val usage: String, val description: String, val alias: String, val skill: Boolean)
@@ -38,6 +47,9 @@ data class Question(val id: String, val session: Int, val method: String, val ti
 
 object Chat {
     var lines by mutableStateOf(listOf<Line>())
+    // Only the timeline includes waiting prompts. The cache and alerts use confirmed messages.
+    private var queued by mutableStateOf(mapOf<String, Line>())
+    val timeline get() = if (queued.isEmpty()) lines else lines + queued.values
     var status by mutableStateOf("Verbindung wird aufgebaut …")
     var paired by mutableStateOf(false)
     var online by mutableStateOf(false)
@@ -52,7 +64,12 @@ object Chat {
     var sessions by mutableStateOf(mapOf<Int, String>())
     var active by mutableIntStateOf(0)
     var appAlertsAfter by mutableLongStateOf(0L)
+    var androidOnly by mutableStateOf(false)
     var commands by mutableStateOf(listOf<Slash>())
+    private val telegramCommands = setOf("/toggle", "/adduser", "/users", "/removeuser")
+    val availableCommands by derivedStateOf {
+        if (androidOnly) commands.filterNot { it.name in telegramCommands } else commands
+    }
     var questions by mutableStateOf(mapOf<Int, Question>())
     var cronjobs by mutableStateOf<JSONObject?>(null)
     var notice by mutableStateOf("")
@@ -96,6 +113,44 @@ object Chat {
         if (obj.has("error")) notice = obj.getString("error")
     }
 
+    fun updateQueue(data: JSONObject): Boolean {
+        val prompt = data.optJSONObject("queuedPrompt")
+        val cancelled = data.optJSONArray("cancelled")
+        if (prompt != null) {
+            val line = Line(prompt)
+            if (line.waiting && lines.none { it.queueId == line.queueId }) queued += line.queueId to line
+        }
+        if (cancelled != null) queued -= List(cancelled.length()) { cancelled.getString(it) }
+        return prompt != null || cancelled != null || queued.isNotEmpty()
+    }
+
+    private fun JSONObject.rows(name: String): List<Line> {
+        val values = optJSONArray(name) ?: return emptyList()
+        return List(values.length()) { Line(values.getJSONObject(it)) }
+    }
+
+    fun restoreQueue(data: JSONObject) {
+        queued = data.rows("queuedPrompts").filter { it.waiting }.associateBy { it.queueId }
+    }
+
+    fun restoreHistory(data: JSONObject): List<Line> {
+        val history = data.rows("history")
+        lines = history + data.rows("drafts")
+        restoreQueue(data)
+        return history
+    }
+
+    fun append(line: Line) {
+        if (line.queueId.isNotEmpty()) {
+            queued -= line.queueId
+            if (lines.any { it.queueId == line.queueId }) return
+        }
+        val old = if (line.role !in listOf("assistant", "draft")) -1
+            else lines.indexOfFirst { it.role == "draft" && it.session == line.session }
+        lines = if (old < 0) (lines + line).takeLast(200)
+            else lines.toMutableList().apply { set(old, line.copy(bubble = get(old).bubble)) }
+    }
+
     fun select(session: Int) {
         if (active == session) return
         Live.clear()
@@ -107,6 +162,7 @@ object Chat {
     fun disconnected() {
         online = false
         finishInput(false)
+        queued = emptyMap()
         lines = lines.filterNot { it.role == "draft" }
         questions = emptyMap()
         cronjobs = null
@@ -181,6 +237,7 @@ class ChatService : Service() {
         Chat.input = ""
         Chat.sessions = emptyMap()
         Chat.commands = emptyList()
+        Chat.androidOnly = false
         Chat.active = 0
         Chat.status = reason
         notifications.cancelAll()
@@ -258,7 +315,8 @@ class ChatService : Service() {
         ChatAlerts.lastReceived = SystemClock.elapsedRealtime()
         when {
             data.has("waiting") -> {
-                if (Chat.visible) android.widget.Toast.makeText(this,
+                // Older servers only send a count.
+                if (!Chat.updateQueue(data) && Chat.visible) android.widget.Toast.makeText(this,
                     "#${data.getInt("session")} · ${data.getInt("waiting")} ausstehend", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
@@ -266,7 +324,10 @@ class ChatService : Service() {
             data.has("cursor") -> return Live.cursor(data)
             data.has("fileEvent") -> return Attachments.event(this, data)
             data.has("vaultEntries") || data.has("vaultSecret") -> return Vault.receive(data)
-            data.has("views") -> return Panels.update(data)
+            data.has("views") -> {
+                if (data.has("queuedPrompts")) Chat.restoreQueue(data)
+                return Panels.update(data)
+            }
             data.has("notification") -> {
                 Chat.notice = data.getString("notification")
                 return
@@ -315,14 +376,11 @@ class ChatService : Service() {
         val incoming: List<Line>
         when {
             data.has("history") -> {
-                val history = data.getJSONArray("history")
-                incoming = List(history.length()) { Line(history.getJSONObject(it)) }
+                incoming = Chat.restoreHistory(data)
                 if (data.has("token")) {
                     prefs.edit { putString("url", address); putString("token", data.getString("token")) }
                     code = ""
                 }
-                val drafts = data.optJSONArray("drafts") ?: JSONArray()
-                Chat.lines = incoming + List(drafts.length()) { Line(drafts.getJSONObject(it)) }
                 val questions = data.optJSONArray("questions") ?: JSONArray()
                 Chat.questions = List(questions.length()) { Question(questions.getJSONObject(it)) }.associateBy { it.session }
                 Chat.paired = true
@@ -345,9 +403,7 @@ class ChatService : Service() {
                     Chat.sessions = Chat.sessions + (line.session to title)
                 }
                 incoming = listOf(line)
-                val old = if (line.role !in listOf("assistant", "draft")) -1 else Chat.lines.indexOfFirst { it.role == "draft" && it.session == line.session }
-                Chat.lines = if (old < 0) (Chat.lines + line).takeLast(200)
-                    else Chat.lines.toMutableList().apply { set(old, line.copy(bubble = get(old).bubble)) }
+                Chat.append(line)
             }
         }
         ChatAlerts.incoming(this, incoming, last)

@@ -137,9 +137,9 @@ object Attachments {
     }
 
     fun restore(context: Context, line: Line) {
-        if (line.id <= 0 || line.size <= 0) return
+        if (line.id <= 0 || (line.size <= 0 && !line.telegramOnly)) return
         val cached = File(directory(context), "${line.id}")
-        if (cached.isFile && cached.length() == line.size) available[line.id] = cached
+        if (cached.isFile && (line.size <= 0 || cached.length() == line.size)) available[line.id] = cached
     }
 
     fun download(context: Context, id: Long, size: Long, automatic: Boolean = false) {
@@ -262,7 +262,7 @@ private fun preview(file: File, pdf: Boolean): Bitmap? = runCatching {
 fun Attachment(line: Line, actions: () -> Unit, search: Regex? = null) {
     val ctx = LocalContext.current
     val file = Attachments.available[line.id]?.takeIf { it.exists() }
-    val total = Attachments.sizes[line.id] ?: line.size
+    val total = file?.length() ?: Attachments.sizes[line.id] ?: line.size
     val received = Attachments.progress[line.id]
     val scope = rememberCoroutineScope()
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
@@ -281,9 +281,9 @@ fun Attachment(line: Line, actions: () -> Unit, search: Regex? = null) {
         value = if (file != null && (picture || pdf)) withContext(Dispatchers.IO) { preview(file, pdf) } else null
     }
     fun info() { Chat.transmit(JSONObject().put("op", "fileInfo").put("file", line.id)) }
-    LaunchedEffect(line.id, Chat.online, total) {
+    LaunchedEffect(line.id, Chat.online, total, line.telegramOnly) {
         if (file == null) Attachments.restore(ctx, line)
-        if (!Chat.online || Attachments.available[line.id]?.isFile == true) return@LaunchedEffect
+        if (line.telegramOnly || !Chat.online || Attachments.available[line.id]?.isFile == true) return@LaunchedEffect
         if (total == 0L) info()
         else if (sent && picture && total in 1..Attachments.maxUpload) {
             // A card can arrive before its upload receipt. Prefer that copy over a second transfer.
@@ -297,6 +297,7 @@ fun Attachment(line: Line, actions: () -> Unit, search: Regex? = null) {
     Column(Modifier.combinedClickable(onLongClick = actions, onClick = {
         when {
             file != null -> save.launch(line.text)
+            line.telegramOnly -> Unit
             received != null -> Attachments.cancel(line.id, byUser = true)
             total <= 0 -> info()
             Chat.online -> Attachments.download(ctx, line.id, total)
@@ -314,9 +315,11 @@ fun Attachment(line: Line, actions: () -> Unit, search: Regex? = null) {
                     file != null && sent && !picture -> Icons.Default.Description
                     file != null -> Icons.Default.SaveAlt
                     received != null -> Icons.Default.Close
+                    line.telegramOnly || total > Attachments.maxSize -> Icons.Default.Description
                     else -> Icons.Default.ArrowDownward
                 }, when {
                     received != null -> "Abbrechen"
+                    file == null && (line.telegramOnly || total > Attachments.maxSize) -> "Download nicht verfügbar"
                     file == null -> "Herunterladen"
                     else -> "Speichern"
                 })
@@ -326,10 +329,12 @@ fun Attachment(line: Line, actions: () -> Unit, search: Regex? = null) {
                     overflow = TextOverflow.Ellipsis)
                 Text(when {
                     file != null -> "$size · Speichern unter …"
+                    line.telegramOnly -> "Nur in Telegram verfügbar"
                     received != null -> "${Formatter.formatShortFileSize(ctx, received)} / $size"
                     total < 0 -> "Erneut versuchen"
                     total == 0L -> if (Chat.online) "Größe abrufen …" else "Offline"
-                    total > Attachments.maxSize -> "$size · Über Telegram öffnen"
+                    total > Attachments.maxSize -> if (Chat.androidOnly) "$size · Download bis 20 MiB"
+                        else "$size · Über Telegram öffnen"
                     else -> "$size · Herunterladen"
                 }, color = ink.copy(.72f), style = MaterialTheme.typography.labelSmall)
             }

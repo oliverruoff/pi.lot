@@ -18,7 +18,7 @@ async function request(ctx: ExtensionContext, action: string, params: object, si
     socket.on("error", () => cancel());
     socket.on("close", () => {
       signal?.removeEventListener("abort", cancel);
-      resolve(response.trim() || '{"ok":false,"error":"Companion unavailable. Respond in Telegram."}');
+      resolve(response.trim() || '{"ok":false,"error":"Companion unavailable. Respond in chat."}');
     });
   });
   return { content: [{ type: "text" as const, text: reply }], details: {} };
@@ -33,7 +33,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "render_ui",
     label: "Render in pi.lot",
-    description: "Show a self-contained HTML or Markdown view in the current pi.lot session, inline or in a floating window. HTML can use local CSS and JS, no network, forms, storage, external resources or native bridge. Never collect credentials. Give a brief useful text summary in Telegram too.",
+    description: "Show a self-contained HTML or Markdown view in the current pi.lot session, inline or in a floating window. HTML can use local CSS and JS, no network, forms, storage, external resources or native bridge. Never collect credentials. Give a brief useful text summary in chat too.",
     parameters: Type.Object({
       title: Type.String({ maxLength: 80 }),
       format: Type.Union([Type.Literal("html"), Type.Literal("markdown")]),

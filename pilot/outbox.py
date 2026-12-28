@@ -29,18 +29,20 @@ class TelegramOutbox:
 
     async def process(self) -> None:
         for path in sorted(self.bridge.telegram_file_outbox_dir.glob("*.json")):
-            if self.bridge.main_chat_id is None or not self.bridge.app:
+            if not self.bridge.delivery_ready:
                 break
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
                 chat_id = self.bridge.main_chat_id
                 if "recipient" in data:
+                    if self.bridge.cfg.android_only:
+                        raise ValueError("Telegram contacts are disabled.")
                     chat_id = self.bridge.contacts.chat_id(str(data["recipient"]))
                     # Do not redirect queued messages if a contact name is reused.
                     if chat_id != data["chat_id"]:
                         raise ValueError("Contact registration changed; message was not sent.")
                     if "path" not in data:
-                        await self.bridge.app.bot.send_message(chat_id, data["text"])
+                        await self.bridge.bot.send_message(chat_id, data["text"])
                         path.unlink(missing_ok=True)
                         continue
                 file_path = Path(str(data.get("path") or ""))
@@ -57,7 +59,7 @@ class TelegramOutbox:
                         continue
                     caption = self.bridge.session.message(caption or "", no).rstrip()[:1024] or None
                 with file_path.open("rb") as f:
-                    sent = await self.bridge.app.bot.send_document(
+                    sent = await self.bridge.bot.send_document(
                         chat_id,
                         document=f,
                         filename=file_path.name,
@@ -73,5 +75,5 @@ class TelegramOutbox:
                     path.rename(path.with_suffix(".error"))
                 except Exception:
                     pass
-                if self.bridge.main_chat_id and self.bridge.app:
-                    await self.bridge.replies.send(self.bridge.app.bot, f"Telegram delivery error: {e}")
+                if self.bridge.delivery_ready:
+                    await self.bridge.replies.send(self.bridge.bot, f"File delivery error: {e}")

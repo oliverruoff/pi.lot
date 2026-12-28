@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 class ReplyHandle:
     """Telegram messages that currently display one in-progress reply."""
 
-    chat_id: int
+    chat_id: int | None
     main_message_id: int | None = None
     extra_message_ids: list[int] = field(default_factory=list)
     last_text: str = ""
@@ -28,3 +28,4 @@ class WorkItem:
     cronjob_notice: str = ""
     invocation: str = ""
     attachment: bool = False
+    queue_id: str = ""

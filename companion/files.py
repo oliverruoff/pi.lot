@@ -48,6 +48,8 @@ class Downloads:
             content = None if metadata_only else self.db.execute(
                 "SELECT content FROM files WHERE id=?", (mid,)).fetchone()[0]
             return content, row[1]
+        if bot is None:
+            raise ValueError("This file is stored on Telegram.")
         file = await bot.get_file(row[0])
         total = file.file_size or row[1] or 0
         with self.db:

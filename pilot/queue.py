@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -33,6 +34,21 @@ class PromptQueue:
     async def enqueue_text(self, text: str, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self.enqueue(WorkItem(text), context)
 
+    def put(self, item: WorkItem) -> None:
+        """Publish a waiting prompt before the worker gets a chance to start it."""
+        bridge = self.bridge
+        waiting = bridge.busy or not bridge.queue.empty()
+        bridge.queue.put_nowait(item)
+        if not waiting:
+            return
+        if (item.manual and not item.attachment and not item.cronjob_id
+                and not item.command and not item.prompt.lstrip().startswith("/")):
+            item.queue_id = secrets.token_hex(12)
+        bridge.workers.publish(
+            bridge, "waiting", str(bridge.queue.qsize()),
+            queue_id=item.queue_id, detail=item.prompt if item.queue_id else "",
+        )
+
     async def enqueue(
         self,
         item: WorkItem,
@@ -42,13 +58,12 @@ class PromptQueue:
     ) -> None:
         """Queue work and tell the user when it waits behind another item."""
         was_busy = self.bridge.busy
-        await self.bridge.queue.put(item)
+        self.put(item)
         await self.bridge.replies.send_typing_action()
         if confirmation:
             await self.bridge.replies.send(context.bot, confirmation, mirror=False)
         pending = self.bridge.queue.qsize()
         if was_busy and pending:
-            self.bridge.workers.publish(self.bridge, "waiting", str(pending))
             await self.bridge.replies.send(context.bot, f"Queued ({pending} pending).", mirror=False)
 
     async def enqueue_command(self, command: str, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -82,14 +97,19 @@ class PromptQueue:
 
     def _clear_queue(self) -> int:
         cleared = 0
+        cancelled = []
         while True:
             try:
-                self.bridge.queue.get_nowait()
+                item = self.bridge.queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
             else:
+                if item and item.queue_id:
+                    cancelled.append(item.queue_id)
                 self.bridge.queue.task_done()
                 cleared += 1
+        if cancelled:
+            self.bridge.workers.publish(self.bridge, "waiting", "0", cancelled=cancelled)
         return cleared
 
     async def worker(self) -> None:
@@ -157,13 +177,13 @@ class PromptQueue:
             # The file card already contains the caption. Only pi needs the local path.
             self.bridge.workers.publish(self.bridge, "draft", "")
         else:
-            self.bridge.workers.publish(self.bridge, "user", item.cronjob_notice or item.prompt)
+            self.bridge.workers.publish(self.bridge, "user", item.cronjob_notice or item.prompt, queue_id=item.queue_id)
         prompt = self._build_prompt(item)
 
-        if self.bridge.main_chat_id and self.bridge.app:
+        if self.bridge.delivery_ready:
             if item.cronjob_notice:
                 try:
-                    await self.bridge.replies.send(self.bridge.app.bot, item.cronjob_notice, mirror=False)
+                    await self.bridge.replies.send(self.bridge.bot, item.cronjob_notice, mirror=False)
                 except Exception:
                     log.exception("Failed to send cronjob notice")
             await self.bridge.replies.begin()
@@ -226,10 +246,10 @@ class PromptQueue:
 
     async def finish_limit_wait(self) -> None:
         self.bridge.retrying_limit = False
-        if self.bridge.app and self.bridge.main_chat_id:
+        if self.bridge.delivery_ready:
             self.bridge.replies.current_reply = ReplyHandle(self.bridge.main_chat_id)
             if not self.bridge.provider_error:
-                await self.bridge.replies.send(self.bridge.app.bot, "Resuming session after limit hit.")
+                await self.bridge.replies.send(self.bridge.bot, "Resuming session after limit hit.")
 
     def _build_prompt(self, item: WorkItem) -> str:
         prompt = item.invocation or item.prompt

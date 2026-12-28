@@ -1,25 +1,30 @@
-# pi.lot for Android · 0.3.8 preview
+# pi.lot for Android · 0.3.9 preview (version code 12)
 
-The native client in `android/` and the WebSocket adapter in `companion/`
-are optional. The regular Dockerfile and `pilot/requirements.txt` include
-neither. Keep Telegram configured: it owns the account, sessions, command
-handlers and agent process.
+The native client in `android/` connects to the WebSocket adapter in
+`companion/`. Copy `.env.example` to `.env` for a new server. Choose one mode.
+
+- **Android only** — Set `PILOT_ANDROID_ONLY=1` on its own line. Omit
+  `PILOT_COMPANION` and the Telegram bot token. No Telegram IDs are required.
+- **Android and Telegram** — Set `PILOT_COMPANION=1` and
+  `TELEGRAM_BOT_TOKEN`. Both clients share the same sessions and queue.
 
 ## Connect over Tailscale
 
 1. Sign the server and phone into the same tailnet. Allow the phone to
    reach the server on TCP 8443. Enable MagicDNS and HTTPS in Tailscale.
-2. Set `PILOT_COMPANION=1` on its own line in the server's `.env`, then
-   run `./deploy.sh` from a branch containing these changes. The script pulls
-   the configured branch before building. It builds a second image and
-   publishes `127.0.0.1:8765` on the host. For a manual build:
+2. From the repository root, run `BRANCH=feat/android-companion ./deploy.sh`
+   for this preview. The script pulls the specified branch, builds the
+   companion image and publishes `127.0.0.1:8765` on the host. In Android-only
+   mode a failed companion build cancels deployment before stopping the
+   existing container. For a manual build and start, run
    ```sh
    docker build -t pi-lot:latest .
    docker build -f companion/Dockerfile --build-arg BASE=pi-lot:latest -t pi-lot:companion .
+   docker run -d --name pi-lot --restart unless-stopped --env-file .env \
+     -v "$PWD/workspace:/workspace" -v pi-lot-vault-keys:/var/lib/pilot-keys \
+     -p 127.0.0.1:8765:8765 pi-lot:companion
    ```
-   Run the companion image with the usual workspace and environment, plus
-   `-e PILOT_COMPANION=1 -p 127.0.0.1:8765:8765 -v pi-lot-vault-keys:/var/lib/pilot-keys`.
-   Keep the upstream private; it uses plain WebSockets behind the TLS proxy.
+   Keep the upstream private. It uses plain WebSockets behind the TLS proxy.
    Give each instance its own key volume and port.
 3. Check `tailscale serve status` for existing routes. With 8443 available,
    run `tailscale serve --bg --https=8443 http://127.0.0.1:8765` on the host.
@@ -30,15 +35,20 @@ handlers and agent process.
    Install `app/build/outputs/apk/preview/app-preview.apk` on Android 9+.
    This minified, non-debuggable personal preview uses the local debug
    signing key. Keep that key for updates; use a release key for distribution.
-5. Allow notifications. Send `/pair` to the bot in the owner's private
-   Telegram chat. Enter the HTTPS URL and one-time code within three minutes.
-   Treat a paired device as having agent access. `/unpair` revokes **all**
-   devices and restores Telegram delivery. Local sign-out only clears that
-   phone's credentials and cache.
+5. Allow notifications. In Android-only mode, run
+   `docker exec pi-lot python -m companion pair` on the server. With Telegram
+   enabled, send `/pair` in the owner's private bot chat. Enter the HTTPS URL
+   and one-time code in the app within three minutes. Use `/connect` in
+   the app to configure a model provider if needed.
+
+   Every paired phone has full agent access. To revoke **all** devices, run
+   `docker exec pi-lot python -m companion unpair` in Android-only mode or send
+   `/unpair` in Telegram. The latter restores Telegram delivery. Local sign-out
+   only clears that phone's credentials and cache.
+
    To update a paired phone, install the new APK over the previous version
-   using the same signing key. Keep the existing app data. Update the optional
-   server too for saved answers, attachment captions and upload receipts.
-   On startup it adds an empty `detail` field to older messages.
+   using the same signing key. Keep the existing app data and update the
+   server too so it can report when each queued prompt starts.
 
 ## Chat and commands
 
@@ -55,14 +65,16 @@ handlers and agent process.
   a sidebar shows the latest 50 sessions.
 - Open **Menü → Cronjobs** to view schedules (container time), prompts and
   enabled state. The list is read-only and fetched from the companion each time.
-  Android and Telegram share the active worker. Long-press a bubble to copy or
-  share it. Markdown tables work in chat and in agent views. Swipe a wide
+  Long-press a bubble to copy or share it. Markdown tables work in chat
+  and in agent views. Swipe a wide
   table sideways to see its other columns. Copying preserves the Markdown.
 - If the connection drops, the send arrow changes to **Erneut verbinden**.
   Tap it to retry immediately. The text stays in the editor while reconnecting;
   tap the send arrow once connected to submit it.
 - The keyboard stays open when you send. You can start typing the next message
   right away. If the send fails, the previous text returns above the new draft.
+  Prompts waiting behind another request appear in gray with a clock icon
+  until processing starts.
   Incoming messages leave your reading position alone when you scroll up.
   A floating date follows the top visible message. Tap **↓** to return to the end.
 - Open **⋮ → Im Chat suchen** to search the loaded history, including file names,
@@ -77,11 +89,11 @@ handlers and agent process.
   complete its arguments in the editor. You can also type `/new`, `/s 4`,
   `/model` or `/connect` directly. When unambiguous, `/oai` expands to `/skill:oai` for an installed
   skill named `oai`. Unknown slash commands pass through to pi. Questions
-  and configuration prompts can be answered in either client. A selection or
+  and configuration prompts can be answered in the app. A selection or
   confirmation appears in the app with its question after submission to pi.
   The companion skips configuration dialogs, cancellations and custom free-text
   answers when recording these choices.
-- The temporary bubble streams the available Telegram progress, tool status
+- The temporary bubble streams progress, tool status
   and answer. The final reply replaces it. The pilot animates on the display
   frame clock and sleeps after 90 seconds of inactivity. **Darstellung**
   controls the background, text size and VT323 font (see VT323-OFL.txt).
@@ -92,11 +104,14 @@ handlers and agent process.
   Other files show their size before download. Tap to download, tap the progress
   ring to cancel, or tap a completed file to export it. Long-press a cached file
   to share it. Files sent to contacts are excluded. Android can evict private
-  cache files; signing out clears them.
+  cache files and signing out clears them. After switching to Android only,
+  older Telegram attachments remain accessible if the phone has a cached
+  copy. Other Telegram files are marked **Nur in Telegram verfügbar**.
 
 ## Notifications
 
-Use `/toggle` in the paired app or the owner's private Telegram chat. The
+Android-only mode always delivers to the app. With both clients enabled,
+use `/toggle` in the paired app or the owner's private Telegram chat. The
 server remembers one choice for all sessions and paired devices. You can
 also check the active channel in **Benachrichtigungen**.
 
@@ -169,7 +184,7 @@ characters each). Switch sessions to hide and restore them; **×** deletes
 the view. HTML runs in a sandboxed iframe with local CSS and JavaScript,
 network and file access blocked, and no native bridge. Recent hidden views
 keep their state in memory. After eviction or an app restart the original
-document reloads. The agent should include a text summary in Telegram.
+document reloads. When using Telegram, the agent should include a text summary there.
 
 `PILOT_DATA_DIR/companion.sqlite` holds up to 200 recent messages, device
 token hashes, the delivery choice, file references and saved views. In app
@@ -189,7 +204,11 @@ an authenticated browser. A paired device has full owner access.
 
 ## Device checks
 
-Send `/toggle app` and ask for a Markdown table. Check the table in the
+In Android-only mode, ask for a Markdown table and send a follow-up while
+pi is working. Check that the clock disappears when the next prompt starts.
+Lock the phone while pi is working and check for the reply notification.
+
+With both clients enabled, send `/toggle app` and ask for a Markdown table. Check the table in the
 app and confirm that the bot sent nothing to Telegram. Lock the phone,
 send a prompt from Telegram Desktop and check for a pi.lot notification.
 Disconnect Tailscale, let a reply finish, reconnect and check for a single
@@ -206,7 +225,9 @@ pairing, cached file and delivery channel before sending another message.
 
 ## Remove
 
-Send `/unpair`, remove `PILOT_COMPANION` from `.env` and redeploy. Remove
+Revoke devices as described in step 5. To switch to Telegram only, remove
+`PILOT_ANDROID_ONLY` and `PILOT_COMPANION` from `.env`, set
+`TELEGRAM_BOT_TOKEN` and redeploy. Remove
 the dedicated Serve route (`tailscale serve --https=8443 off` only if that
 listener is dedicated to pi.lot). Uninstall the APK. Optionally delete
 `companion.sqlite` after shutdown. Retain the vault file and its key if

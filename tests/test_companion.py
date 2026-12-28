@@ -489,6 +489,80 @@ async def test_progress_transient_and_dialog_answer(bridge):
 
 
 @pytest.mark.asyncio
+async def test_waiting_text_is_transient_and_promoted_by_id(paired, bridge):
+    ws = AsyncMock()
+    events = paired.clients[ws] = asyncio.Queue()
+    paired.modern.add(ws)
+    bridge.busy = True
+    await paired.route(ws, "Gleich", request=4)
+    assert json.loads(ws.send.await_args.args[0]) == {"queued": True, "request": 4}
+    await bridge.jobs.enqueue_text("Gleich", bridge.app)
+    first, second = events.get_nowait(), events.get_nowait()
+    prompt = first["queuedPrompt"]
+    key = prompt["queueId"]
+    assert isinstance(key, str) and key and key != second["queuedPrompt"]["queueId"]
+    assert first == {"waiting": 1, "session": 3, "queuedPrompt": {
+        "queueId": key, "role": "user", "text": "Gleich", "session": 3, "ts": prompt["ts"],
+    }}
+    assert second["waiting"] == 2
+    assert not paired.db.execute("SELECT * FROM messages").fetchall()
+
+    bridge.pi.prompt_and_wait = AsyncMock()
+    bridge.session.remember_current = AsyncMock()
+    bridge.replies.send_final_reply = AsyncMock()
+    bridge.inject_behavior_next = False
+    bridge.main_chat_id = None
+    await bridge.jobs._do_prompt(bridge.queue.get_nowait())
+    started = events.get_nowait()
+    assert started["role"] == "user" and started["text"] == "Gleich" and started["queueId"] == key
+    assert list(paired.queued_prompts.values()) == [second["queuedPrompt"]]
+    assert [r["text"] for r in paired.db.execute("SELECT * FROM messages")] == ["Gleich"]
+
+
+@pytest.mark.asyncio
+async def test_waiting_text_resyncs_on_connect_and_hello(paired, bridge):
+    await paired.route(AsyncMock(), "Sofort")
+    assert not paired.queued_prompts
+    await paired.route(AsyncMock(), "Danach")  # The worker hasn't picked up the first message yet.
+    async with serve(paired.connect, "127.0.0.1", 0) as server:
+        url = f"ws://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        async with connect(url, proxy=None) as ws:
+            await ws.send(paired.issue_code())
+            welcome = json.loads(await ws.recv())
+            assert welcome["history"] == []
+            prompt, = welcome["queuedPrompts"]
+            assert prompt["text"] == "Danach"
+            await bridge.jobs.enqueue_text("Noch später", bridge.app)
+            await ws.send(b'{"op":"hello"}')
+            hello = json.loads(await ws.recv())
+            assert hello["queuedPrompts"][0] == prompt
+            assert hello["queuedPrompts"][1]["text"] == "Noch später"
+
+
+@pytest.mark.asyncio
+async def test_stop_cancels_only_own_waiting_text(paired, bridge):
+    other = bridge.parallel_worker()
+    other.active_session_no = 7
+    bridge.sessions[7] = "background.jsonl"
+    other.busy = bridge.busy = True
+    await other.jobs.enqueue_text("Andere Session", bridge.app)
+    ws = AsyncMock()
+    events = paired.clients[ws] = asyncio.Queue()
+    paired.modern.add(ws)
+    await bridge.jobs.enqueue_file(SimpleNamespace(caption="privat"), bridge.app, "/tmp/private")
+    assert events.get_nowait() == {"waiting": 1, "session": 3}
+    await paired.route(ws, "Zwei")
+    await paired.route(ws, "Drei")
+    keys = [events.get_nowait()["queuedPrompt"]["queueId"] for _ in range(2)]
+    bridge.jobs.abort_or_restart = AsyncMock(return_value=False)
+    await paired.route(ws, "/stop")
+    assert events.get_nowait()["role"] == "usercommand"
+    assert events.get_nowait() == {"waiting": 0, "session": 3, "cancelled": keys}
+    remaining, = paired.queued_prompts.values()
+    assert remaining["session"] == 7
+
+
+@pytest.mark.asyncio
 async def test_busy_commands_only_emit_transient_queue_feedback(bridge):
     adapter = Companion(bridge)
     bridge.workers.observer = adapter.publish

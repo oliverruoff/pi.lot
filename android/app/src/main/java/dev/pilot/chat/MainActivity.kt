@@ -13,6 +13,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -104,7 +106,12 @@ private fun Pairing(pair: (String, String) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
         Image(painterResource(R.drawable.pilot), null, Modifier.size(72.dp).clip(CircleShape))
         Text("pi.lot", style = MaterialTheme.typography.headlineLarge)
-        Text("Öffne dein Tailnet und sende /pair an deinen Telegram-Bot. Der Code gilt drei Minuten.")
+        Text("Verbinde dich mit deinem Tailnet. Der Einmalcode gilt drei Minuten. " +
+            "Sende /pair an deinen Telegram-Bot oder führe diesen Befehl auf dem Server aus.")
+        SelectionContainer {
+            Text("docker exec pi-lot python -m companion pair", fontFamily = FontFamily.Monospace,
+                style = MaterialTheme.typography.bodyMedium)
+        }
         OutlinedTextField(url, { url = it }, Modifier.fillMaxWidth(), singleLine = true,
             label = { Text("Server-URL") }, placeholder = { Text("https://server.example.ts.net:8443") },
             supportingText = { server?.let { Text("Ziel: ${it.host} · Port ${it.port}") } })

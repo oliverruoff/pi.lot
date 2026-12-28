@@ -4,6 +4,7 @@ import { contacts } from "./lib/contacts.js";
 import { enqueue, localFile } from "./lib/outbox.js";
 
 export default function (pi: ExtensionAPI) {
+  if (process.env.PILOT_ANDROID_ONLY === "1") return;
   pi.registerTool({
     name: "send_telegram_message",
     label: "Send Telegram Message",

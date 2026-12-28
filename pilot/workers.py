@@ -34,7 +34,7 @@ class SessionWorkers:
             except Exception:
                 logging.getLogger(__name__).exception("Attachment observer failed")
 
-    def publish(self, worker: PilotApp, kind: str, text: str, **details: str) -> None:
+    def publish(self, worker: PilotApp, kind: str, text: str, **details: str | list[str]) -> None:
         if self.observer:
             try:
                 self.observer(worker, kind, text, **details)

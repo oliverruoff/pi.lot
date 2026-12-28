@@ -124,7 +124,8 @@ export default function (pi: ExtensionAPI) {
             const selected = await ctx.ui.select(prompt.message, prompt.options.map(o => o.label), { signal: prompt.signal });
             value = prompt.options.find(o => o.label === selected)?.id;
           } else {
-            const title = prompt.type === "secret" ? `${prompt.message} (sent through Telegram; /cancel to cancel)` : prompt.message;
+            const title = prompt.type === "secret" && process.env.PILOT_ANDROID_ONLY !== "1"
+              ? `${prompt.message} (sent through Telegram; /cancel to cancel)` : prompt.message;
             value = await ctx.ui.input(title, prompt.placeholder, { signal: prompt.signal });
           }
           if (!value?.trim()) throw new Error("Login cancelled");

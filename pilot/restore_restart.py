@@ -39,16 +39,16 @@ async def watch_restore_requests(pilot: PilotApp) -> None:
             pilot.store.load_behavior()
             pilot.inject_behavior_next = True
             _sync_cronjobs()
-            if pilot.main_chat_id is not None and pilot.app:
+            if pilot.delivery_ready:
                 restored = ", ".join(request.get("restored", [])) or "available components"
                 await pilot.replies.send(
-                    pilot.app.bot,
+                    pilot.bot,
                     f"Restore applied and pi restarted. Restored: {restored}.",
                 )
         except Exception as exc:
             log.exception("deferred pi restart after restore failed")
-            if pilot.main_chat_id is not None and pilot.app:
-                await pilot.replies.send(pilot.app.bot, f"Restore restart error: {exc}")
+            if pilot.delivery_ready:
+                await pilot.replies.send(pilot.bot, f"Restore restart error: {exc}")
 
 
 def _sync_cronjobs() -> None:

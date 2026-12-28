@@ -33,7 +33,7 @@ class PromptInbox:
 
     async def process(self) -> None:
         for path in sorted(self.bridge.prompt_inbox_dir.glob("*.json")):
-            if self.bridge.main_chat_id is None:
+            if not self.bridge.delivery_ready:
                 break
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
@@ -55,16 +55,16 @@ class PromptInbox:
                     await self.bridge.queue.put(WorkItem(prompt, manual=False))
                 path.unlink(missing_ok=True)
 
-                if data.get("source") != "cronjobs-skill" and self.bridge.app and data.get("title"):
-                    await self.bridge.replies.send(self.bridge.app.bot, str(data["title"]))
+                if data.get("source") != "cronjobs-skill" and data.get("title"):
+                    await self.bridge.replies.send(self.bridge.bot, str(data["title"]))
             except Exception as e:
                 log.exception("failed to process prompt inbox item %s", path)
                 try:
                     path.rename(path.with_suffix(".error"))
                 except Exception:
                     pass
-                if self.bridge.main_chat_id and self.bridge.app:
-                    await self.bridge.replies.send(self.bridge.app.bot, f"Prompt inbox error: {e}")
+                if self.bridge.delivery_ready:
+                    await self.bridge.replies.send(self.bridge.bot, f"Prompt inbox error: {e}")
 
     def mark_status(self, item_id: str, status: str) -> None:
         # Generic best-effort status update for prompt inbox producers that use

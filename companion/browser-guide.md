@@ -10,9 +10,9 @@ Close an unneeded tab with `--page ID close`. On user request, close the
 entire browser profile and clear its saved cookies with `--page ID close-session`.
 Browser tabs and UI views
 belong to the originating pi conversation. Use `render_ui` for custom HTML
-or Markdown (inline or separate window) and still give a Telegram summary.
+or Markdown (inline or separate window) and include a brief summary in chat.
 If `windows` reports live browser unavailable, use normal standalone browser
-commands and Telegram as before. Do not require the app. For live logins
+commands and respond in chat. For live logins
 open the real HTTPS login page, then run `request-login` on that page.
 This asks the user to take over and pauses until they return control. Never
 ask for passwords in messages, inspect credential fields, or bypass a takeover.

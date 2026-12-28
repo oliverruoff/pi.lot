@@ -70,11 +70,30 @@ git fetch origin "$BRANCH"
 git checkout "$BRANCH"
 git pull --ff-only origin "$BRANCH"
 
-[ -f "$ENV_FILE" ] || fail "Env file not found: $ENV_FILE. Create it from .env.example and add TELEGRAM_BOT_TOKEN/API keys."
+[ -f "$ENV_FILE" ] || fail "Env file not found: $ENV_FILE. Create it from .env.example and choose the chat mode."
 mkdir -p "$WORKSPACE_DIR"
 
 if grep -Eq '^PILOT_DATA_DIR=/data(/|$)?' "$ENV_FILE"; then
   log "WARNING: $ENV_FILE sets PILOT_DATA_DIR=/data, but this script mounts $WORKSPACE_DIR to /workspace. Change PILOT_DATA_DIR to /workspace/data or mount /data too."
+fi
+
+log "Building Docker image ${IMAGE_NAME}:${IMAGE_TAG}"
+# CACHEBUST=$(date +%s) busts the Docker layer cache for the npm install + pip upgrade steps
+# so `npm install -g @latest` actually fetches fresh packages on every redeploy instead of
+# reusing the cached layer from the previous build.
+docker build --pull --build-arg "CACHEBUST=$(date +%s)" -t "${IMAGE_NAME}:${IMAGE_TAG}" "$APP_DIR"
+android_only() { grep -Eq '^PILOT_ANDROID_ONLY=1[[:space:]]*$' "$ENV_FILE"; }
+if android_only || grep -Eq '^PILOT_COMPANION=1[[:space:]]*$' "$ENV_FILE"; then
+  if docker build -f "$APP_DIR/companion/Dockerfile" --build-arg "BASE=${IMAGE_NAME}:${IMAGE_TAG}" \
+      -t "${IMAGE_NAME}:${IMAGE_TAG}-companion" "$APP_DIR"; then
+    IMAGE_TAG="${IMAGE_TAG}-companion"
+    DOCKER_RUN_ARGS="$DOCKER_RUN_ARGS -p 127.0.0.1:8765:8765 -v ${CONTAINER_NAME}-vault-keys:/var/lib/pilot-keys"
+  elif android_only; then
+    fail "Android-only mode requires the companion image. Deployment cancelled."
+  else
+    log "WARNING: Companion build failed; starting Telegram only"
+    DOCKER_RUN_ARGS="$DOCKER_RUN_ARGS -e PILOT_COMPANION=0"
+  fi
 fi
 
 if docker ps -a --format '{{.Names}}' | grep -Fxq "$CONTAINER_NAME"; then
@@ -97,22 +116,6 @@ if [ "$BACKUP_ENABLED" = "true" ]; then
   tar -czf "$BACKUP_TMP" -C "$WORKSPACE_DIR" .
   mv "$BACKUP_TMP" "$BACKUP_FILE"
   find "$BACKUP_DIR" -maxdepth 1 -type f -name "${CONTAINER_NAME}-workspace-[0-9]*.tar.gz" -delete
-fi
-
-log "Building Docker image ${IMAGE_NAME}:${IMAGE_TAG}"
-# CACHEBUST=$(date +%s) busts the Docker layer cache for the npm install + pip upgrade steps
-# so `npm install -g @latest` actually fetches fresh packages on every redeploy instead of
-# reusing the cached layer from the previous build.
-docker build --pull --build-arg "CACHEBUST=$(date +%s)" -t "${IMAGE_NAME}:${IMAGE_TAG}" "$APP_DIR"
-if grep -Eq '^PILOT_COMPANION=1[[:space:]]*$' "$ENV_FILE"; then
-  if docker build -f "$APP_DIR/companion/Dockerfile" --build-arg "BASE=${IMAGE_NAME}:${IMAGE_TAG}" \
-      -t "${IMAGE_NAME}:${IMAGE_TAG}-companion" "$APP_DIR"; then
-    IMAGE_TAG="${IMAGE_TAG}-companion"
-    DOCKER_RUN_ARGS="$DOCKER_RUN_ARGS -p 127.0.0.1:8765:8765 -v ${CONTAINER_NAME}-vault-keys:/var/lib/pilot-keys"
-  else
-    log "WARNING: Companion build failed; starting Telegram only"
-    DOCKER_RUN_ARGS="$DOCKER_RUN_ARGS -e PILOT_COMPANION=0"
-  fi
 fi
 
 if docker ps -a --format '{{.Names}}' | grep -Fxq "$CONTAINER_NAME"; then

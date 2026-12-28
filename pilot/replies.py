@@ -100,7 +100,7 @@ class Replies:
 
     async def begin(self) -> None:
         # A reply still streams to the app without a Telegram placeholder.
-        msg = await self.send(self.bridge.app.bot, "Thinking…")
+        msg = await self.send(self.bridge.bot, "Thinking…")
         self.current_reply = ReplyHandle(self.bridge.main_chat_id, msg.message_id if msg else None)
         if msg and self.bridge.workers.app_only:
             await self.clear_progress()
@@ -261,6 +261,8 @@ class Replies:
     async def send(self, bot: Any, text: str, *, mirror: bool = True, **kwargs: Any) -> Any:
         if mirror and text != "Thinking…":
             self.bridge.workers.publish(self.bridge, "notice", text)
+        if self.bridge.workers.app_only:
+            return None
         header = self.bridge.session.message("")
         for part in chunks(text, 4096 - len(header)):
             if self.bridge.workers.app_only:

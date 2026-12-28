@@ -22,7 +22,7 @@ class Commands:
         self.bridge = bridge
 
     async def handle(self, text: str, context: ContextTypes.DEFAULT_TYPE) -> bool:
-        if self.bridge.main_chat_id is None:
+        if self.bridge.main_chat_id is None and not self.bridge.cfg.android_only:
             return True
 
         cmd, _, arg = text.partition(" ")
@@ -30,6 +30,9 @@ class Commands:
         command = ROUTES.get(cmd)
         if command is None:
             return False  # Forward unknown commands (including skills) to pi.
+        if self.bridge.cfg.android_only and command.handler is Commands._contacts:
+            await self.bridge.replies.send(context.bot, "Telegram-Kontakte sind deaktiviert.")
+            return True
         await command.handler(self, "/" + command.name, arg.strip(), context)
         return True
 
@@ -108,6 +111,9 @@ class Commands:
 
     async def _send_help(self, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Send the help text plus a button row for the no-arg slash commands."""
+        if self.bridge.cfg.android_only:
+            await self.bridge.replies.send(context.bot, help_text(APP_COMMANDS))
+            return
         buttons = [
             [InlineKeyboardButton(label, callback_data=f"cmd:{label[1:]}")]
             for command in COMMANDS
@@ -267,8 +273,15 @@ ROUTES = {"/" + c.name: c for c in COMMANDS}
 ROUTES.update({c.alias: c for c in COMMANDS if c.alias})
 EXTENSION_COMMANDS = {"/" + c.name for c in COMMANDS if c.handler is Commands._extension}
 MENU_COMMANDS = [BotCommand(c.name, c.menu) for c in COMMANDS]
-HELP_TEXT = (
-    "pi.lot commands:\n"
-    + "\n".join(c.help_line() for c in COMMANDS)
-    + "\n\nUnknown slash commands are forwarded to pi (for example /skill:name)."
-)
+APP_COMMANDS = [c for c in COMMANDS if c.handler is not Commands._contacts]
+
+
+def help_text(commands: list[Command]) -> str:
+    return (
+        "pi.lot commands:\n"
+        + "\n".join(c.help_line() for c in commands)
+        + "\n\nUnknown slash commands are forwarded to pi (for example /skill:name)."
+    )
+
+
+HELP_TEXT = help_text(COMMANDS)

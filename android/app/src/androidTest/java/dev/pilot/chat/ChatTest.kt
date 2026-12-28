@@ -92,6 +92,7 @@ class ChatTest {
         rule.runOnUiThread {
             ChatAlerts.read(context)
             Chat.appAlertsAfter = 0
+            Chat.androidOnly = false
             Chat.socket = null
             Chat.disconnected()
             Chat.lines = emptyList()
@@ -197,6 +198,104 @@ class ChatTest {
         rule.onNodeWithText("Flugplan wird geprüft …").assertIsDisplayed()
         rule.onNodeWithText("Thinking", substring = true).assertDoesNotExist()
         rule.onNodeWithText("In der Warteschlange").assertDoesNotExist()
+    }
+
+    @Test fun androidOnlyHidesTelegramCommandsAndDeliveryHints() {
+        val commands = listOf("/toggle", "/adduser", "/users", "/removeuser")
+        rule.runOnUiThread {
+            Chat.commands += commands.map { Slash(it, "", "Telegram", "", false) }
+            Chat.lines = listOf(Line(99, 4, "file", "Archiv.zip", now, Attachments.maxSize + 1))
+            ChatAlerts.delivery(context, JSONObject().put("androidOnly", true))
+            assertEquals(listOf("/new", "/oai"), Chat.availableCommands.map { it.name })
+        }
+        screen()
+        rule.onNodeWithText("Download bis 20 MiB", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Telegram", substring = true).assertDoesNotExist()
+        rule.onNodeWithContentDescription("Menü").performClick()
+        rule.onNodeWithText("Benachrichtigungen").performClick()
+        rule.onNodeWithText("Direktempfang im Hintergrund").assertIsDisplayed()
+        rule.onNodeWithText("/toggle", substring = true).assertDoesNotExist()
+        rule.runOnIdle {
+            ChatAlerts.delivery(context, JSONObject().put("appAlertsAfter", -1))
+            assertFalse(Chat.androidOnly)
+            assertEquals(Chat.commands, Chat.availableCommands)
+        }
+        rule.onNodeWithText("Aktiv: Telegram · Wechsel mit /toggle").assertIsDisplayed()
+    }
+
+    private fun queuedPrompt(id: String, text: String, session: Int = 4) =
+        JSONObject().put("queueId", id).put("session", session).put("role", "user").put("text", text).put("ts", now)
+
+    @Test fun queuedPromptsFollowTheDraftAndStartById() {
+        val text = "Prüfe bitte auch die Windverhältnisse."
+        val first = queuedPrompt("a", text)
+        val second = queuedPrompt("b", text)
+        val waiting = JSONObject().put("session", 4).put("waiting", 1).put("queuedPrompt", first)
+        val draft = Line(0, 4, "draft", "Flugplan wird geprüft …", now, phase = "thinking")
+        rule.runOnUiThread {
+            Chat.append(draft)
+            Chat.input = text
+            Chat.send(text, fromInput = true)
+            assertTrue(Chat.updateQueue(waiting))
+            assertTrue(Chat.updateQueue(waiting))
+            assertTrue(Chat.pending)
+            Chat.ack(JSONObject().put("queued", true).put("request", wire.sent.single().getLong("request")))
+            assertFalse(Chat.pending)
+            assertTrue(Chat.lines.none { it.text == text })
+            assertEquals(draft, Chat.timeline.dropLast(1).last())
+        }
+        screen()
+        val label = "In der Warteschlange"
+        rule.onNodeWithText(label).assertIsDisplayed()
+        rule.onNodeWithText(text).assertIsDisplayed()
+        rule.onNodeWithText(draft.text).assertIsDisplayed()
+        capture("queue")
+
+        val keys = rule.runOnIdle {
+            Chat.input = "Nächster Entwurf"
+            Chat.updateQueue(waiting.put("waiting", 2).put("queuedPrompt", second))
+            Chat.timeline.takeLast(2).map { it.bubble }
+        }
+        assertNotEquals(keys[0], keys[1])
+        rule.onAllNodesWithText(text).assertCountEquals(2)
+        rule.onAllNodesWithText(label).assertCountEquals(2)
+        rule.runOnIdle {
+            Chat.append(draft.copy(id = 6, role = "assistant", text = "Geprüft."))
+            Chat.append(Line(first.put("id", 7)))
+            assertEquals(keys, Chat.timeline.takeLast(2).map { it.bubble })
+            assertEquals(1, Chat.lines.count { it.text == text })
+            assertFalse(Chat.lines.last().snapshot().has("queueId"))
+        }
+        rule.onNodeWithText(label).assertIsDisplayed()
+        rule.onAllNodesWithText(text).assertCountEquals(2)
+        rule.runOnIdle {
+            Chat.append(Line(second.put("id", 8)))
+            assertEquals(keys, Chat.lines.takeLast(2).map { it.bubble })
+            assertEquals("Nächster Entwurf", Chat.input)
+        }
+        rule.onNodeWithText(label).assertDoesNotExist()
+        rule.onAllNodesWithText(text).assertCountEquals(2)
+    }
+
+    @Test fun reconnectReplacesQueuedPromptsAndStopOnlyCancelsListedIds() {
+        val history = JSONArray().put(Line(10, 4, "user", "Schon gesendet", now).snapshot())
+        val draft = JSONArray().put(Line(0, 4, "draft", "Läuft …", now).snapshot())
+        val queue = JSONArray().put(queuedPrompt("a", "Erste")).put(queuedPrompt("b", "Andere Session", 3))
+        val packet = JSONObject().put("history", history).put("drafts", draft).put("queuedPrompts", queue)
+        rule.runOnIdle {
+            assertEquals(1, Chat.restoreHistory(packet).size)
+            val keys = Chat.timeline.takeLast(2).map { it.bubble }
+            assertEquals(2, Chat.lines.size)
+            Chat.disconnected()
+            assertEquals("Schon gesendet", Chat.timeline.single().text)
+            Chat.restoreHistory(JSONObject().put("history", history).put("drafts", draft))
+            Chat.restoreQueue(JSONObject().put("views", JSONArray()).put("queuedPrompts", queue))
+            assertEquals(keys, Chat.timeline.takeLast(2).map { it.bubble })
+            Chat.updateQueue(JSONObject().put("waiting", 0).put("session", 4).put("cancelled", JSONArray().put("a")))
+            assertEquals(listOf("Schon gesendet", "Läuft …", "Andere Session"), Chat.timeline.map { it.text })
+            Chat.restoreHistory(JSONObject().put("history", history))
+            assertEquals("Schon gesendet", Chat.timeline.single().text)
+        }
     }
 
     @Test fun sessionPullReversesCancelsAndStartsOnceAtThreshold() {
@@ -384,6 +483,29 @@ class ChatTest {
         rule.runOnIdle {
             assertEquals("/context", wire.sent.single { it.getString("op") == "message" }.getString("text"))
             assertEquals("", Chat.input)
+        }
+    }
+
+    @Test fun telegramOnlyAttachmentsUseLocalCopiesWithoutNetworkRequests() {
+        val dir = File(context.cacheDir, "attachments").apply { mkdirs() }
+        val copy = File(dir, "5251").apply { writeText("Gespeichert") }
+        try {
+            rule.runOnUiThread {
+                Chat.lines = listOf(
+                    Line(5251, 4, "file", "Lokal.txt", now, telegramOnly = true),
+                    Line(5252, 4, "file", "Archiv.zip", now, telegramOnly = true),
+                    Line(5253, 4, "userfile", "Foto.png", now, 42000, telegramOnly = true)
+                ).map { Line(it.snapshot()) }
+            }
+            screen()
+            rule.onNodeWithContentDescription("Speichern").assertIsDisplayed()
+            rule.onAllNodesWithText("Nur in Telegram verfügbar").assertCountEquals(2)
+            rule.onNodeWithText("Archiv.zip").performClick()
+            rule.onNodeWithText("Foto.png").performClick()
+            rule.runOnIdle { assertTrue(wire.sent.isEmpty()) }
+        } finally {
+            rule.runOnUiThread { Attachments.available.remove(5251) }
+            copy.delete()
         }
     }
 

@@ -54,7 +54,7 @@ fun CommandSuggestions(modifier: Modifier, choose: (Slash) -> Unit) {
     val input = Chat.input
     if (!Chat.online || Chat.pending || !input.startsWith('/') || input.any { it.isWhitespace() }) return
     LaunchedEffect(Unit) { Live.send("commands", "") }
-    val matches = matchingCommands(input, Chat.commands)
+    val matches = matchingCommands(input, Chat.availableCommands)
     if (matches.isEmpty()) return
     Surface(modifier.testTag("suggestions"), shape = MaterialTheme.shapes.large,
         tonalElevation = 3.dp, shadowElevation = 4.dp) {
@@ -69,7 +69,7 @@ fun CommandSuggestions(modifier: Modifier, choose: (Slash) -> Unit) {
 @Composable
 fun CommandMenu(close: () -> Unit, choose: (Slash) -> Unit) {
     var query by remember { mutableStateOf("") }
-    val commands = Chat.commands.filter {
+    val commands = Chat.availableCommands.filter {
         "${it.name} ${it.alias} ${it.description}".contains(query.trim(), true)
     }
     LaunchedEffect(Unit) { Live.send("commands", "") }
@@ -138,7 +138,7 @@ fun AlertsDialog(close: () -> Unit) {
     }
     AlertDialog(onDismissRequest = close, title = { Text("Benachrichtigungen") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            if (Chat.online && Chat.commands.any { it.name == "/toggle" }) {
+            if (Chat.online && Chat.availableCommands.any { it.name == "/toggle" }) {
                 val target = if (Chat.appAlertsAfter < 0) "Telegram" else "pi.lot App"
                 Text("Aktiv: $target · Wechsel mit /toggle", color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.height(12.dp))

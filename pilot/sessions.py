@@ -149,8 +149,8 @@ class Sessions:
         await self.bridge.pi.new_session()
         await self.remember_current()
         self.bridge.inject_behavior_next = True
-        if self.bridge.main_chat_id and self.bridge.app:
-            await self.bridge.replies.send(self.bridge.app.bot, "Started a new pi session.", mirror=False)
+        if self.bridge.app and self.bridge.main_chat_id:
+            await self.bridge.replies.send(self.bridge.bot, "Started a new pi session.", mirror=False)
 
     async def switch_to(self, session_no: int | None) -> None:
         if session_no is None:
@@ -158,8 +158,8 @@ class Sessions:
         await self.bridge.pi.switch_session(self.bridge.sessions[session_no])
         self.bridge.active_session_no = session_no
         self.bridge.inject_behavior_next = False
-        if self.bridge.main_chat_id and self.bridge.app:
-            await self.bridge.replies.send(self.bridge.app.bot, f"Switched to session {session_no}.")
+        if self.bridge.delivery_ready:
+            await self.bridge.replies.send(self.bridge.bot, f"Switched to session {session_no}.")
 
     def active_path(self) -> str | None:
         """Return the path of the active session, if one is known."""

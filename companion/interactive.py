@@ -76,7 +76,7 @@ class Interactive:
                 self.transport.broadcast(event)
             if session == self.active:
                 self.refresh()
-            return {"view": key, "status": "Rendered in pi.lot. Include a short text summary in Telegram."}
+            return {"view": key, "status": "Rendered in pi.lot. Include a short text summary in chat."}
 
         origin = https_origin(args["origin"])
         if args["action"] == "lookup":

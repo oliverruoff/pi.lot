@@ -37,7 +37,7 @@ class ExtensionUI:
         self.bridge = bridge
 
     async def handle_request(self, event: dict[str, Any]) -> None:
-        if not self.bridge.main_chat_id or not self.bridge.app:
+        if not self.bridge.delivery_ready:
             return
 
         method = event.get("method")
@@ -62,7 +62,7 @@ class ExtensionUI:
                                 ]
                             ]
                         )
-                await self.bridge.replies.send(self.bridge.app.bot, str(msg), reply_markup=markup, mirror=False)
+                await self.bridge.replies.send(self.bridge.bot, str(msg), reply_markup=markup, mirror=False)
                 self.bridge.workers.publish(self.bridge, "notification", str(msg))
             return
 
@@ -98,7 +98,7 @@ class ExtensionUI:
             prompt = event.get("title") or f"pi requests {method} input"
             markup = None
 
-        message = await self.bridge.replies.send(self.bridge.app.bot, prompt, reply_markup=markup, mirror=False)
+        message = await self.bridge.replies.send(self.bridge.bot, prompt, reply_markup=markup, mirror=False)
         event["message_id"] = message.message_id if message else None
 
     async def _pause_for_ui(self) -> None:
@@ -107,7 +107,7 @@ class ExtensionUI:
             self.bridge.typing_task.cancel()
             self.bridge.typing_task = None
 
-        if self.bridge.replies.current_reply and self.bridge.app:
+        if self.bridge.replies.current_reply:
             answer = strip_thinking_blocks(self.bridge.replies.current_text.strip())
             if answer:
                 # A model may provide a useful answer and then call ask_user for
@@ -123,7 +123,7 @@ class ExtensionUI:
         """Start a fresh reply below the user's UI answer."""
         if self.bridge.configuration_dialog:
             return
-        if not self.bridge.main_chat_id or not self.bridge.app:
+        if not self.bridge.delivery_ready:
             return
         await self.bridge.replies.begin()
         self.bridge.typing_task = asyncio.create_task(self.bridge.replies.typing_loop())
@@ -155,7 +155,7 @@ class ExtensionUI:
         private = self.bridge.configuration_dialog
         await self._clear_ui_keyboard(event)
         if echo:
-            await self.bridge.replies.send(self.bridge.app.bot, data["value"], mirror=False)
+            await self.bridge.replies.send(self.bridge.bot, data["value"], mirror=False)
         if not private:
             await self.resume()
         await self.bridge.pi.extension_ui_response(data)

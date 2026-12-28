@@ -36,6 +36,7 @@ class Config:
     main_chat_id: int | None = None
     behavior_prompt_path: str = ""
     session_timeout_minutes: int = DEFAULT_SESSION_TIMEOUT_MINUTES
+    android_only: bool = False
 
 
 def _env(*keys: str) -> str | None:
@@ -58,7 +59,7 @@ def _load_behavior(persisted: dict) -> tuple[str, str]:
     if not prompt and template.exists():
         prompt = template.read_text(encoding="utf-8")
     if not prompt:
-        prompt = "You are pi.lot, a helpful personal assistant available through Telegram."
+        prompt = "You are pi.lot, a helpful personal assistant."
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(str(prompt).rstrip() + "\n", encoding="utf-8")
     return str(prompt), str(path)
@@ -118,6 +119,7 @@ def persist_config(cfg: Config) -> None:
     tmp = path.with_suffix(".json.tmp")
     data = asdict(cfg)
     data.pop("behavior_prompt", None)
+    data.pop("android_only")  # Deployment choice, never inherited from a restored workspace.
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
 
@@ -130,8 +132,9 @@ def load_config() -> Config:
 
     persisted = _load_persisted_config(data_dir)
 
-    token = _env("TELEGRAM_BOT_TOKEN", "BOT_TOKEN") or persisted.get("telegram_bot_token")
-    if not token:
+    android_only = os.getenv("PILOT_ANDROID_ONLY", "").strip() == "1"
+    token = _env("TELEGRAM_BOT_TOKEN", "BOT_TOKEN") or persisted.get("telegram_bot_token") or ""
+    if not android_only and not token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is required")
 
     workdir = _env("PILOT_WORKDIR", "WORKDIR") or persisted.get("workdir") or DEFAULT_WORKDIR
@@ -152,6 +155,7 @@ def load_config() -> Config:
         main_chat_id=_as_int(persisted.get("main_chat_id")),
         behavior_prompt_path=behavior_prompt_path,
         session_timeout_minutes=_load_session_timeout(persisted),
+        android_only=android_only,
     )
 
     persist_config(cfg)

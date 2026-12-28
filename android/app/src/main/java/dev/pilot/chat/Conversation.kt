@@ -255,7 +255,7 @@ private fun BoxScope.Timeline(top: Dp, footer: Dp, dark: Boolean, pixel: Boolean
     val markwon = remember(context) { markdownRenderer(context) }
     val date = remember { SimpleDateFormat("d. MMMM yyyy", Locale.GERMAN) }
     val time = remember { SimpleDateFormat("HH:mm", Locale.GERMAN) }
-    val lines = Chat.lines.asReversed().filter { l -> l.role != "panel" || Panels.views.any { it.message == l.id } }
+    val lines = Chat.timeline.asReversed().filter { l -> l.role != "panel" || Panels.views.any { it.message == l.id } }
     val requests = Live.windows.filter { it.requested }
     val questions = Chat.questions.values.toList()
     var login by remember { mutableStateOf<WindowInfo?>(null) }
@@ -420,7 +420,7 @@ fun Conversation(forget: () -> Unit) {
     // Keep multiline space until the echo arrives. A busy worker can queue the
     // prompt for much longer, so release the editor shortly after the receipt.
     val sending = beforeSend != null && Chat.input.isEmpty()
-    val waiting = sending && beforeSend == Chat.lines.lastOrNull()?.bubble.orEmpty()
+    val waiting = sending && beforeSend == Chat.timeline.lastOrNull()?.bubble.orEmpty()
     LaunchedEffect(beforeSend, Chat.pending, waiting) {
         if (beforeSend != null && !Chat.pending) {
             delay(300)
@@ -482,7 +482,7 @@ fun Conversation(forget: () -> Unit) {
                             focus, { focused = it }, { dialog = "commands" }) {
                             if (Chat.input.trim() == "/sessions") { sessions(); Chat.input = "" }
                             else {
-                                if (composer > compact + 1.dp) beforeSend = Chat.lines.lastOrNull()?.bubble.orEmpty()
+                                if (composer > compact + 1.dp) beforeSend = Chat.timeline.lastOrNull()?.bubble.orEmpty()
                                 Chat.send(Chat.input, fromInput = true)
                             }
                         }

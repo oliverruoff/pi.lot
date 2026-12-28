@@ -1,4 +1,4 @@
-"""Optional single-owner chat transport for the Telegram bridge."""
+"""Single-owner Android chat transport for pi.lot."""
 
 import asyncio
 import hashlib
@@ -25,14 +25,17 @@ from .commands import CommandMenu, TOGGLE
 from .files import Downloads, LIMIT
 from .interactive import Interactive
 
+PAIR_SOCKET = Path("/tmp/pilot-live/pair.sock")
+
 
 class Companion:
     def __init__(self, bridge):
         self.bridge = bridge
         self.clients = {}
-        self.menu = CommandMenu()
+        self.menu = CommandMenu(bridge.cfg.android_only)
         self.modern = set()
         self.drafts = {}
+        self.queued_prompts = {}
         self.titles = {}
         self.code = ""
         self.expires = 0
@@ -62,12 +65,18 @@ class Companion:
         workers.observer = self.publish
         workers.attachment = self.attachment
         workers.app_file = self.app_file
+        if self.bridge.cfg.android_only:
+            self.alerts_after = 0
+            workers.app_only = True
+            return
         workers.extra_commands = [TOGGLE]
         row = self.db.execute("SELECT after_id FROM app_alerts WHERE EXISTS (SELECT 1 FROM devices)").fetchone()
         self.alerts_after = row[0] if row else -1
         workers.app_only = self.alerts_after >= 0
 
     async def toggle(self, arg):
+        if self.bridge.cfg.android_only:
+            return "Aktiv: pi.lot App. Telegram ist auf diesem Server deaktiviert."
         workers = self.bridge.workers
         arg = arg.strip().lower()
         if arg not in ("", "app", "telegram", "status"):
@@ -82,11 +91,12 @@ class Companion:
         return "Aktiv: Telegram. Die pi.lot App zeigt den Verlauf ohne Benachrichtigungen.\nWechsel mit /toggle app."
 
     async def set_delivery(self, app, *, revoke=False):
+        app = app or self.bridge.cfg.android_only
         # On reconnect, only notify about messages since the last switch to the app.
         after = self.db.execute("SELECT COALESCE(MAX(id), 0) FROM messages").fetchone()[0] if app else -1
         with self.db:
             self.db.execute("DELETE FROM app_alerts")
-            if app:
+            if app and not self.bridge.cfg.android_only:
                 self.db.execute("INSERT INTO app_alerts VALUES (?)", (after,))
             if revoke:
                 self.db.execute("DELETE FROM devices")
@@ -94,7 +104,9 @@ class Companion:
         workers = self.bridge.workers
         workers.app_only = app
         if revoke:
-            await asyncio.gather(*(ws.close(4001, "Revoked") for ws in list(self.clients)))
+            clients = list(self.clients)
+            self.clients.clear()
+            await asyncio.gather(*(ws.close(4001, "Revoked") for ws in clients))
         else:
             self.broadcast(self.sessions())
         for worker in list(workers.live):
@@ -113,6 +125,25 @@ class Companion:
         self.expires = time.monotonic() + 180
         return self.code
 
+    async def unpair(self):
+        self.code = ""
+        await self.set_delivery(False, revoke=True)
+
+    async def local_pairing(self, reader, writer):
+        """Only available over the private Unix socket in Android-only mode."""
+        try:
+            command = await asyncio.wait_for(reader.readline(), 5)
+            if command == b"pair\n":
+                writer.write((self.issue_code() + "\n").encode())
+            elif command == b"unpair\n":
+                await self.unpair()
+                writer.write(b"All devices revoked.\n")
+            await writer.drain()
+        except (ConnectionError, TimeoutError, ValueError):
+            pass
+        finally:
+            writer.close()
+
     async def command(self, update, context):
         if update.effective_user.id != self.bridge.main_user_id or update.effective_chat.id != self.bridge.main_chat_id:
             return
@@ -124,8 +155,7 @@ class Companion:
             reply = await self.toggle(command[1] if len(command) == 2 else "")
             self.publish(self.bridge.workers.active, "notice", reply)
         elif name == "/unpair":
-            self.code = ""
-            await self.set_delivery(False, revoke=True)
+            await self.unpair()
             reply = "All companion devices disconnected and revoked. Telegram is active."
         else:
             return
@@ -165,7 +195,7 @@ class Companion:
         self.db.execute("DELETE FROM messages WHERE id <= ?", (cutoff,))
         self.db.execute("DELETE FROM files WHERE id <= ?", (cutoff,))
 
-    def publish(self, worker, role, text, *, session=None, detail=""):
+    def publish(self, worker, role, text, *, session=None, detail="", queue_id="", cancelled=()):
         session = session or worker.active_session_no or 0
         if self.last_active != self.interactive.active and role != "sessions":
             self.publish(worker, "sessions", "")
@@ -182,7 +212,16 @@ class Companion:
             self.broadcast({"question": self.question(worker), "session": session}, modern=True)
             return
         if role == "waiting":
-            self.broadcast({"waiting": int(text), "session": session}, modern=True)
+            event = {"waiting": int(text), "session": session}
+            if queue_id:
+                prompt = dict(queueId=queue_id, role="user", text=detail, session=session, ts=int(time.time()))
+                self.queued_prompts[queue_id] = prompt
+                event["queuedPrompt"] = prompt
+            if cancelled:
+                for key in cancelled:
+                    self.queued_prompts.pop(key, None)
+                event["cancelled"] = cancelled
+            self.broadcast(event, modern=True)
             return
         if role == "notification":
             self.broadcast({"notification": text, "session": session}, modern=True)
@@ -210,6 +249,9 @@ class Companion:
             with self.db:
                 self.record(event)
         if role == "user":
+            if queue_id:
+                self.queued_prompts.pop(queue_id, None)
+                event["queueId"] = queue_id
             event["title"] = worker.titles.get(event["session"], "")
             event["active"] = worker.workers.active.active_session_no or 0
         self.broadcast(event)
@@ -237,6 +279,7 @@ class Companion:
         return {
             "active": worker.active_session_no or 0,
             "appAlertsAfter": self.alerts_after,
+            "androidOnly": self.bridge.cfg.android_only,
             "sessions": {str(n): worker.titles.get(n) or self.titles.get(n, "") for n in numbers},
         }
 
@@ -252,7 +295,7 @@ class Companion:
         with path.open("rb") as file:
             data = await asyncio.to_thread(file.read, LIMIT + 1)
         if not 0 < len(data) <= LIMIT:
-            raise ValueError("Für die App bitte eine Datei bis 20 MiB wählen oder mit /toggle telegram wechseln.")
+            raise ValueError("Für die App bitte eine Datei bis 20 MiB wählen.")
         self.attachment(worker, None, path.name, session=session, size=len(data), content=data)
         if caption:
             self.publish(worker, "notice", caption, session=session)
@@ -271,7 +314,7 @@ class Companion:
 
     async def transfer(self, ws, raw):
         worker = self.bridge.workers.active
-        bot = worker.app.bot
+        bot = worker.bot
         try:
             if raw.startswith(b"D"):
                 mid = int(raw[1:])
@@ -285,7 +328,7 @@ class Companion:
             meta = json.loads(header)
             name = re.sub(r"[^\w .-]", "_", Path(meta["name"]).name)[:120].strip(". ") or "file"
             caption = str(meta.get("caption", ""))[:1000]
-            if not worker.main_chat_id or not data or len(data) > 10 * 1024**2 or worker.pending_ui:
+            if not worker.delivery_ready or not data or len(data) > 10 * 1024**2 or worker.pending_ui:
                 raise ValueError()
             file_id = None
             if not worker.workers.app_only:
@@ -318,7 +361,7 @@ class Companion:
             text = re.sub(r"^(/\S+)\s+", r"\1 ", text, count=1)
         async with self.bridge.workers.switching:
             worker = self.bridge.workers.active
-        if not worker.main_chat_id:
+        if not worker.delivery_ready:
             return await ack("Bitte zuerst Telegram verbinden.")
         if text == "/sessions":
             await self.load_titles()
@@ -328,13 +371,15 @@ class Companion:
             return
         name = text.split(" ", 1)[0].split("@", 1)[0]
         if name in ("/pair", "/unpair"):
+            if self.bridge.cfg.android_only:
+                return await ack("Geräte bitte direkt am pi.lot-Server verwalten.")
             return await ack("Geräte bitte im privaten Telegram-Chat verwalten.")
         worker.last_activity = time.monotonic()
         if name == "/toggle":
             self.publish(worker, "usercommand", text)
             self.publish(worker, "notice", await self.toggle(text.partition(" ")[2]))
             return await ack()
-        context = SimpleNamespace(bot=worker.app.bot)
+        context = SimpleNamespace(bot=worker.bot)
         if name in ROUTES:
             self.publish(worker, "usercommand", name if name in ("/connect", "/behavior_change") else text)
         if name == "/cancel" and worker.pending_ui:
@@ -353,11 +398,8 @@ class Companion:
             self.publish(worker, "usercommand", name)
             worker.queue.put_nowait(WorkItem(text.partition(" ")[2], command=name, invocation=text))
             return await ack()
-        waiting = worker.busy or not worker.queue.empty()
         mirror = not worker.workers.app_only
-        worker.queue.put_nowait(WorkItem(text, invocation=self.menu.expand(text)))
-        if waiting:
-            self.publish(worker, "waiting", str(worker.queue.qsize()))
+        worker.jobs.put(WorkItem(text, invocation=self.menu.expand(text)))
         await ack()
         if not mirror:
             return
@@ -391,11 +433,13 @@ class Companion:
         op = data["op"]
         if op == "hello":
             self.modern.add(ws)
-            return await ws.send(json.dumps(self.interactive.snapshot()))
+            snapshot = self.interactive.snapshot()
+            snapshot["queuedPrompts"] = list(self.queued_prompts.values())
+            return await ws.send(json.dumps(snapshot))
         if op.startswith("vault") or op in ("closeView", "approveVault"):
             return await self.interactive.control(ws, data)
         if op in ("fileInfo", "download", "cancelDownload"):
-            return await self.downloads.request(ws, self.bridge.app.bot, data)
+            return await self.downloads.request(ws, self.bridge.bot, data)
         if op == "message":
             try:
                 return await self.route(ws, data["text"], data["request"])
@@ -419,7 +463,7 @@ class Companion:
             if not isinstance(answer, str):
                 raise ValueError("Invalid answer")
             worker.last_activity = time.monotonic()
-            await worker.ui.answer(answer, SimpleNamespace(bot=worker.app.bot))
+            await worker.ui.answer(answer, SimpleNamespace(bot=worker.bot))
             return
         await self.browser.control(ws, raw)
 
@@ -438,13 +482,20 @@ class Companion:
             queue = self.clients[ws] = asyncio.Queue(64)
             try:
                 history = [dict(row) for row in self.db.execute(
-                    "SELECT messages.*, files.size FROM messages LEFT JOIN files USING(id) ORDER BY messages.id")]
+                    "SELECT messages.*, files.size, files.telegram_id IS NOT NULL AS remote "
+                    "FROM messages LEFT JOIN files USING(id) ORDER BY messages.id")]
+                for entry in history:
+                    if entry.pop("remote") and self.bridge.cfg.android_only:
+                        entry["telegramOnly"] = True
                 questions = [self.question(w) for w in self.bridge.workers.live if w.pending_ui]
                 await ws.send(json.dumps({"history": history, "drafts": list(self.drafts.values()),
+                    "queuedPrompts": list(self.queued_prompts.values()),
                     "questions": questions, "commands": self.menu.items, **self.sessions(), **auth}, ensure_ascii=False))
                 sender = asyncio.create_task(self.send_events(ws, queue))
                 try:
                     async for text in ws:
+                        if ws not in self.clients:
+                            break
                         try:
                             await self.packet(ws, text)
                         except ConnectionClosed:
@@ -456,7 +507,7 @@ class Companion:
                     sender.cancel()
                     await asyncio.gather(sender, return_exceptions=True)
             finally:
-                del self.clients[ws]
+                self.clients.pop(ws, None)
                 self.modern.discard(ws)
                 self.downloads.stop(ws)
                 await self.browser.disconnect(ws)
@@ -470,9 +521,19 @@ async def start(bridge):
         transport.connect, os.getenv("PILOT_COMPANION_BIND", "127.0.0.1"), 8765,
         origins=[None], max_size=11 * 1024**2, max_queue=4, compression=None,
     )
-    bridge.app.add_handler(CommandHandler(["pair", "unpair", "toggle"], transport.command, filters.ChatType.PRIVATE), group=-1)
+    if bridge.cfg.android_only:
+        PAIR_SOCKET.parent.mkdir(mode=0o700, exist_ok=True)
+        directory = PAIR_SOCKET.parent.lstat()
+        if directory.st_uid != os.getuid() or directory.st_mode & 0o077:
+            raise PermissionError("Pairing requires a private socket directory")
+        PAIR_SOCKET.unlink(missing_ok=True)
+        transport.pairing = await asyncio.start_unix_server(transport.local_pairing, PAIR_SOCKET, limit=64)
+        PAIR_SOCKET.chmod(0o600)
+    else:
+        bridge.app.add_handler(CommandHandler(["pair", "unpair", "toggle"], transport.command, filters.ChatType.PRIVATE), group=-1)
     transport.attach()
     try:
         await transport.browser.start()
     except Exception:
         logging.getLogger(__name__).exception("Live browser unavailable")
+    return transport
