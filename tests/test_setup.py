@@ -16,20 +16,30 @@ def deploy(tmp_path):
     docker = tmp_path / "docker"
     docker.write_text(r"""#!/bin/bash
 echo "$*" >> actions
-if [[ "$1 $2" == "run --rm" ]]; then
-    sed -n 's/^PILOT_MODE=//p' .env
-fi
-if [[ "$1" == logs ]]; then
-    sed -n 's/^PILOT_MODE=\(.*\)$/pi.lot ready (\1)/p' .env
-fi
-if [[ "$1 $2" == "build -f" && -f fail-build ]]; then exit 1; fi
+case "$1" in
+    build) if [[ "$2" == -f && -f fail-build ]]; then exit 1; fi ;;
+    run)
+        if [[ "$3" == --env-file ]]; then
+            sed -n 's/^PILOT_MODE=//p' "$4" | tee mode
+        elif [[ -f fail-backup ]]; then exit 1
+        else echo 'archive'; fi ;;
+    ps) if [[ -f existing ]]; then echo pi-lot; fi ;;
+    create) echo candidate ;;
+    inspect)
+        if [[ "$3" == *Running* ]]; then echo true
+        elif [[ "$3" == *Status* ]]; then echo exited
+        elif [[ "$4" == candidate && -f different ]]; then echo bind:/other
+        else echo bind:/workspace; fi ;;
+    diff) echo 'A /root/.pi/agent/git' ;;
+    logs) if [[ ! -f fail-start ]]; then echo "pi.lot ready ($(cat mode))"; fi ;;
+esac
 """)
     docker.chmod(0o700)
 
-    def run(*args, answers=""):
+    def run(*args, answers="", backup=False):
         return subprocess.run(
             ["./deploy.sh", *args], input=answers, text=True, cwd=tmp_path, capture_output=True,
-            env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "BACKUP_ENABLED": "false"},
+            env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "BACKUP_ENABLED": str(backup).lower()},
             timeout=10,
         )
 
@@ -83,4 +93,33 @@ def test_cancel_and_build_failure_leave_service_alone(tmp_path, deploy):
     (tmp_path / "fail-build").touch()
     assert deploy("setup", answers="1\n").returncode != 0
     actions = (tmp_path / "actions").read_text()
-    assert "ps -a" not in actions and "run -d" not in actions
+    assert "ps -a" not in actions and "create " not in actions
+    assert not (tmp_path / ".env").exists()
+
+
+@pytest.mark.parametrize("failure", ["different", "fail-backup", "fail-start", None])
+def test_existing_install_survives_mode_changes(tmp_path, deploy, failure):
+    (tmp_path / "existing").touch()
+    env = tmp_path / ".env"
+    env.write_text("PILOT_MODE=telegram\nTELEGRAM_BOT_TOKEN=1234:keep\n")
+    saved = env.read_bytes()
+    if failure:
+        (tmp_path / failure).touch()
+    result = deploy("setup", answers="1\n", backup=True)
+    actions = (tmp_path / "actions").read_text()
+    assert not list(tmp_path.glob(".env.*"))
+    if failure:
+        assert result.returncode != 0
+        assert env.read_bytes() == saved and "rm -f candidate" in actions
+        if failure == "different":
+            assert "stop --time" not in actions
+        else:
+            assert "start pi-lot\n" in actions and "rm pi-lot-previous-" not in actions
+    else:
+        assert result.returncode == 0, result.stderr
+        assert "PILOT_MODE=android" in env.read_text()
+        assert "cp - candidate:/root/.pi/agent/" in actions
+        assert "rm pi-lot-previous-" in actions
+        assert ":/workspace:ro --entrypoint tar" in actions
+        backup = tmp_path / "backups/pi-lot-workspace.tar.gz"
+        assert backup.read_text() == "archive\n" and backup.stat().st_mode & 0o077 == 0

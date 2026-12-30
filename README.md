@@ -105,7 +105,7 @@ choice in `.env`, builds the required image and starts one backend.
 | Choose | Next step |
 |---|---|
 | **1 · Android** (Enter) | No bot, token or Telegram account required. If offered, approve Tailscale Serve. Scan the terminal QR code in pi.lot, check the destination and tap **Connect**. |
-| **2 · Telegram** | Paste your [@BotFather](https://t.me/botfather) token at the hidden prompt. Send **`/start`** privately to the bot right away. The first user becomes the owner. |
+| **2 · Telegram** | Create a bot with [@BotFather](https://t.me/botfather). Send **`/start`** privately to your bot, then paste the token at the hidden prompt. The first user becomes the owner. |
 | **3 · Both** | Set up the bot as above, then run **`./deploy.sh pair`** on the server. Choose where to receive replies with `/toggle app` or `/toggle telegram`. |
 
 **[Choose an AI provider](#connect-and-select-a-model)** by sending `/connect` in the chat. You can sign in
@@ -119,7 +119,10 @@ pi already has a configured provider.
   workspace, custom settings and any existing bot token in `.env`. Android
   mode leaves the token out of the running service.
 - **Update** — Run `./deploy.sh` to update the checked-out branch and redeploy
-  with the saved settings. Updates do not generate pairing codes.
+  with the saved settings. Setup and updates back up the workspace to
+  `backups/pi-lot-workspace.tar.gz` and keep the previous container until
+  startup succeeds. If startup fails, the script restores the previous
+  container and settings. Updates do not generate pairing codes.
 - **Revoke all phones** — Run `./deploy.sh unpair` on the server.
 
 ### Manual Docker

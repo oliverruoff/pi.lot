@@ -52,7 +52,7 @@ fail() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || fail "Missing required command: $1"; }
 
 setup() {
-  local choice mode token='' hint='' file=/dev/null tmp
+  local choice mode token='' hint='' file=/dev/null
   [[ ! -L "$ENV_FILE" ]] || fail "Please edit the linked $ENV_FILE directly."
   if [[ -f "$ENV_FILE" ]]; then file="$ENV_FILE"; fi
   printf '\nHow would you like to use pi.lot?\n  1  Android app only (default)\n  2  Telegram only\n  3  Both, with shared sessions\n'
@@ -67,6 +67,7 @@ setup() {
   done
   if [[ "$mode" != android ]]; then
     echo "To get a bot token, send /newbot to @BotFather in Telegram."
+    echo "Open your bot and send /start in a private chat before continuing."
     if grep -Eq '^[[:space:]]*(TELEGRAM_BOT_TOKEN|BOT_TOKEN)=[^[:space:]]+' "$file"; then
       hint=' (press Enter to keep the current token)'
     fi
@@ -80,17 +81,14 @@ setup() {
   fi
 
   # Preserve unrelated variables and comments. Never execute .env or pass a token in argv.
-  tmp=$(mktemp "$ENV_FILE.XXXXXX")
-  trap 'rm -f "$tmp"' EXIT
+  next_env=$(mktemp "$ENV_FILE.XXXXXX")
   awk -v replace="${token:+yes}" '
     /^[[:space:]]*PILOT_(MODE|COMPANION|ANDROID_ONLY)=/ {next}
     replace && /^[[:space:]]*(TELEGRAM_BOT_TOKEN|BOT_TOKEN)=/ {next}
     {print}
-  ' "$file" > "$tmp"
-  printf 'PILOT_MODE=%s\n' "$mode" >> "$tmp"
-  if [[ -n "$token" ]]; then printf 'TELEGRAM_BOT_TOKEN=%s\n' "$token" >> "$tmp"; fi
-  mv "$tmp" "$ENV_FILE"
-  trap - EXIT
+  ' "$file" > "$next_env"
+  printf 'PILOT_MODE=%s\n' "$mode" >> "$next_env"
+  if [[ -n "$token" ]]; then printf 'TELEGRAM_BOT_TOKEN=%s\n' "$token" >> "$next_env"; fi
 }
 
 # Query the actual Serve configuration. Never replace another service or enable Funnel.
@@ -167,6 +165,26 @@ fi
 
 cd "$APP_DIR"
 
+# Only commit new settings and retire the previous container after the new
+# service is ready. A failed build, backup or startup must leave a usable setup.
+next_env="$ENV_FILE"
+backup_tmp=''
+candidate=''
+previous=''
+was_running=false
+cleanup() {
+  set +e
+  if [[ -n "$candidate" ]]; then docker rm -f "$candidate" >/dev/null; fi
+  if [[ -n "$previous" ]]; then
+    log "Restoring the previous pi.lot container"
+    docker rename "$previous" "$CONTAINER_NAME"
+    if [[ "$was_running" == true ]]; then docker start "$CONTAINER_NAME" >/dev/null; fi
+  fi
+  if [[ "$next_env" != "$ENV_FILE" ]]; then rm -f "$next_env"; fi
+  if [[ -n "$backup_tmp" ]]; then rm -f "$backup_tmp"; fi
+}
+trap cleanup EXIT
+
 if [[ -z "$action" && -f "$ENV_FILE" ]]; then
   BRANCH="${BRANCH:-$(git branch --show-current)}"
   [[ -n "$BRANCH" ]] || fail "Detached HEAD. Set BRANCH or use ./deploy.sh setup."
@@ -178,11 +196,12 @@ elif [[ "$action" == setup || -t 0 ]]; then
   action=setup
   setup
 else
-  (umask 077; printf 'PILOT_MODE=android\n' > "$ENV_FILE")
+  next_env=$(mktemp "$ENV_FILE.XXXXXX")
+  printf 'PILOT_MODE=android\n' > "$next_env"
 fi
 mkdir -p "$WORKSPACE_DIR"
 
-if grep -Eq '^PILOT_DATA_DIR=/data(/|$)?' "$ENV_FILE"; then
+if grep -Eq '^PILOT_DATA_DIR=/data(/|$)?' "$next_env"; then
   log "WARNING: $ENV_FILE sets PILOT_DATA_DIR=/data, but this script mounts $WORKSPACE_DIR to /workspace. Change PILOT_DATA_DIR to /workspace/data or mount /data too."
 fi
 
@@ -193,7 +212,7 @@ if [[ "$action" == setup ]]; then
 else
   docker build --pull --build-arg "CACHEBUST=$(date +%s)" -t "${IMAGE_NAME}:${IMAGE_TAG}" "$APP_DIR"
 fi
-mode=$(docker run --rm --env-file "$ENV_FILE" "${IMAGE_NAME}:${IMAGE_TAG}" python -m pilot.config)
+mode=$(docker run --rm --env-file "$next_env" "${IMAGE_NAME}:${IMAGE_TAG}" python -m pilot.config)
 log "pi.lot · $mode"
 if [[ "$mode" == android || "$mode" == both ]]; then
   docker build -f "$APP_DIR/companion/Dockerfile" --build-arg "BASE=${IMAGE_NAME}:${IMAGE_TAG}" \
@@ -203,33 +222,6 @@ if [[ "$mode" == android || "$mode" == both ]]; then
   if [[ "$mode" == android ]]; then
     DOCKER_RUN_ARGS="$DOCKER_RUN_ARGS -e TELEGRAM_BOT_TOKEN= -e BOT_TOKEN="
   fi
-fi
-
-if docker ps -a --format '{{.Names}}' | grep -Fx "$CONTAINER_NAME" >/dev/null; then
-  log "Stopping existing container $CONTAINER_NAME"
-  docker stop --time "$STOP_TIMEOUT" "$CONTAINER_NAME" >/dev/null || true
-
-  # Preserve the active behavior prompt even if the previous deployment used
-  # a different workspace mount. Existing files in the target workspace win.
-  if [ ! -f "$WORKSPACE_DIR/BEHAVIOR.md" ]; then
-    log "Copying the existing behavior prompt into $WORKSPACE_DIR"
-    docker cp "$CONTAINER_NAME:/workspace/BEHAVIOR.md" "$WORKSPACE_DIR/BEHAVIOR.md" 2>/dev/null || true
-  fi
-fi
-
-if [ "$BACKUP_ENABLED" = "true" ]; then
-  mkdir -p "$BACKUP_DIR"
-  BACKUP_FILE="$BACKUP_DIR/${CONTAINER_NAME}-workspace.tar.gz"
-  BACKUP_TMP="$BACKUP_FILE.tmp"
-  log "Backing up workspace to $BACKUP_FILE"
-  tar -czf "$BACKUP_TMP" -C "$WORKSPACE_DIR" .
-  mv "$BACKUP_TMP" "$BACKUP_FILE"
-  find "$BACKUP_DIR" -maxdepth 1 -type f -name "${CONTAINER_NAME}-workspace-[0-9]*.tar.gz" -delete
-fi
-
-if docker ps -a --format '{{.Names}}' | grep -Fx "$CONTAINER_NAME" >/dev/null; then
-  log "Removing existing container $CONTAINER_NAME"
-  docker rm "$CONTAINER_NAME" >/dev/null || true
 fi
 
 TZ_ARGS=(-e TZ="$CONTAINER_TZ")
@@ -244,30 +236,67 @@ else
   log "WARNING: $TIMEZONE_FILE not found; relying on TZ=$CONTAINER_TZ"
 fi
 
-log "Starting new container $CONTAINER_NAME with timezone $CONTAINER_TZ"
+log "Preparing $CONTAINER_NAME with timezone $CONTAINER_TZ"
 # shellcheck disable=SC2086 # DOCKER_RUN_ARGS is intentionally word-split for optional extra docker args.
-docker run -d \
-  --name "$CONTAINER_NAME" \
+candidate=$(docker create \
   --restart "$RESTART_POLICY" \
-  --env-file "$ENV_FILE" \
+  --env-file "$next_env" \
   "${TZ_ARGS[@]}" \
   -v "$WORKSPACE_DIR:/workspace" \
   $DOCKER_RUN_ARGS \
-  "${IMAGE_NAME}:${IMAGE_TAG}"
+  "${IMAGE_NAME}:${IMAGE_TAG}")
+
+if docker ps -a --format '{{.Names}}' | grep -Fx "$CONTAINER_NAME" >/dev/null; then
+  mount='{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Type}}:{{.Source}}{{end}}{{end}}'
+  current=$(docker inspect -f "$mount" "$CONTAINER_NAME")
+  [[ -n "$current" && "$current" == "$(docker inspect -f "$mount" "$candidate")" ]] ||
+    fail "The existing workspace ($current) differs from $WORKSPACE_DIR. Set WORKSPACE_DIR to the existing bind mount and retry."
+  was_running=$(docker inspect -f '{{.State.Running}}' "$CONTAINER_NAME")
+  log "Stopping existing container $CONTAINER_NAME"
+  docker rename "$CONTAINER_NAME" "$CONTAINER_NAME-previous-$$"
+  previous="$CONTAINER_NAME-previous-$$"
+  docker stop --time "$STOP_TIMEOUT" "$previous" >/dev/null
+
+  # pi stores installed Git packages and the model cache outside /workspace.
+  changes=$(docker diff "$previous")
+  for path in /root/.pi/agent/{git,models-store.json}; do
+    if grep -Fxq "A $path" <<< "$changes"; then
+      docker cp "$previous:$path" - | docker cp - "$candidate:/root/.pi/agent/"
+    fi
+  done
+fi
+
+if [[ "$BACKUP_ENABLED" == true ]]; then
+  mkdir -p "$BACKUP_DIR"
+  BACKUP_FILE="$BACKUP_DIR/${CONTAINER_NAME}-workspace.tar.gz"
+  backup_tmp=$(mktemp "$BACKUP_FILE.XXXXXX")
+  log "Backing up workspace to $BACKUP_FILE"
+  # Linux host users cannot read root-owned pi credentials. Archive from a
+  # read-only mount and keep the resulting private file owned by the caller.
+  docker run --rm --network none -v "$WORKSPACE_DIR:/workspace:ro" \
+    --entrypoint tar "${IMAGE_NAME}:${IMAGE_TAG}" -czf - -C /workspace . > "$backup_tmp"
+  mv "$backup_tmp" "$BACKUP_FILE"
+fi
+
+docker rename "$candidate" "$CONTAINER_NAME"
+docker start "$candidate" >/dev/null
 
 log "Waiting for pi.lot to start…"
 for ((i=0; i<60; i++)); do
   if docker logs --tail 50 "$CONTAINER_NAME" 2>&1 | grep -Fx "pi.lot ready ($mode)" >/dev/null; then break; fi
   if [[ $(docker inspect -f '{{.State.Status}}' "$CONTAINER_NAME") != running ]]; then
-    fail "Startup failed. Run docker logs --tail 50 $CONTAINER_NAME"
+    fail "Startup failed. Check the client settings and try again."
   fi
   sleep 1
 done
-(( i < 60 )) || fail "pi.lot is still starting. Run docker logs --tail 50 $CONTAINER_NAME"
+(( i < 60 )) || fail "pi.lot did not start within 60 seconds."
+if [[ "$next_env" != "$ENV_FILE" ]]; then mv "$next_env" "$ENV_FILE"; fi
+trap - EXIT
+if [[ -n "$previous" ]]; then docker rm "$previous" >/dev/null; fi
 
 log "pi.lot · $mode"
 if [[ "$mode" != android ]]; then
-  echo "Send /start to your bot in a private Telegram chat now. The first user becomes the owner."
+  echo "If you haven't yet, send /start to your bot in a private chat. The first user becomes the owner."
 fi
 if [[ "$mode" == android && "$action" == setup && -t 0 && -t 1 ]]; then
   pair
