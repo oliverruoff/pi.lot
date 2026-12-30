@@ -9,7 +9,7 @@ from telegram import BotCommand
 from pilot.commands import APP_COMMANDS, COMMANDS, ROUTES
 
 
-TOGGLE = BotCommand("toggle", "Benachrichtigungen zwischen Telegram und pi.lot App umschalten")
+TOGGLE = BotCommand("toggle", "Switch notifications between Telegram and the pi.lot app")
 
 
 class CommandMenu:

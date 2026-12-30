@@ -2,7 +2,7 @@ import asyncio
 import json
 import sqlite3
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from telegram.error import BadRequest, NetworkError, RetryAfter
@@ -48,6 +48,25 @@ def telegram_command(text, owner=123):
 
 
 @pytest.mark.asyncio
+async def test_local_pairing_in_both_mode_waits_for_bot_owner(bridge):
+    adapter = Companion(bridge)
+    adapter.attach()
+    bridge.main_chat_id = None
+
+    async def request():
+        reader, writer = AsyncMock(), Mock(drain=AsyncMock())
+        reader.readline.return_value = b"pair\n"
+        await adapter.local_pairing(reader, writer)
+        return writer.write.call_args.args[0].strip().decode()
+
+    assert "/start" in await request()
+    assert not adapter.code
+    bridge.main_chat_id = 123
+    assert "token" in adapter.authenticate(await request())
+    adapter.db.close()
+
+
+@pytest.mark.asyncio
 async def test_toggle_is_owner_only_persisted_and_reset_on_unpair(bridge):
     adapter = Companion(bridge)
     assert not bridge.workers.extra_commands
@@ -62,7 +81,7 @@ async def test_toggle_is_owner_only_persisted_and_reset_on_unpair(bridge):
     adapter.publish(bridge, "assistant", "Telegram only")
     with pytest.raises(ApplicationHandlerStop):
         await adapter.command(update, None)
-    assert "Aktiv: pi.lot App" in update.message.reply_text.await_args.args[0]
+    assert "Active: pi.lot app" in update.message.reply_text.await_args.args[0]
     assert bridge.parallel_worker().workers.app_only
     assert adapter.sessions()["appAlertsAfter"] == 1
     adapter.db.close()
@@ -72,8 +91,8 @@ async def test_toggle_is_owner_only_persisted_and_reset_on_unpair(bridge):
     assert not restarted.workers.app_only  # A disabled or failed companion cannot mute Telegram.
     adapter.attach()
     assert restarted.workers.app_only and adapter.authenticate(token) == {}
-    assert "Aktiv: pi.lot App" in await adapter.toggle("status")
-    assert "Verwendung" in await adapter.toggle("invalid")
+    assert "Active: pi.lot app" in await adapter.toggle("status")
+    assert "Usage" in await adapter.toggle("invalid")
     assert restarted.workers.app_only and adapter.sessions()["appAlertsAfter"] == 1
     with pytest.raises(ApplicationHandlerStop):
         await adapter.command(telegram_command("/unpair"), None)
@@ -92,7 +111,7 @@ async def test_app_mode_streams_without_any_telegram_messages_and_switches_back(
     ws.send.assert_awaited_once_with(json.dumps(dict(queued=True, request=42)))
     assert events.get_nowait()["role"] == "usercommand"
     assert events.get_nowait()["appAlertsAfter"] == 1
-    assert "Aktiv: pi.lot App" in events.get_nowait()["text"]
+    assert "Active: pi.lot app" in events.get_nowait()["text"]
     assert bridge.queue.empty()
     await paired.route(ws, "/toggle app")
     assert paired.alerts_after == 1
@@ -309,7 +328,7 @@ async def test_accepted_choice_saved_once_with_question_and_session(paired, brid
     restored = Companion(bridge)
     try:
         assert [tuple(row) for row in restored.db.execute("SELECT role, session, text, detail FROM messages")] == [
-            ("useranswer", 3, "Nein" if source == "confirm" else "B", "Wohin?\nTest")]
+            ("useranswer", 3, "No" if source == "confirm" else "B", "Wohin?\nTest")]
     finally:
         restored.db.close()
 
@@ -438,7 +457,7 @@ async def test_slash_routing_and_first_prompt(bridge):
     bridge.pi.get_state = AsyncMock(return_value={"sessionFile": "fourth.jsonl"})
     await bridge.jobs._process_work_item(item)
     assert adapter.sessions()["active"] == 4
-    assert adapter.db.execute("SELECT text FROM messages ORDER BY id DESC").fetchone()[0] == "Neue Session gestartet."
+    assert adapter.db.execute("SELECT text FROM messages ORDER BY id DESC").fetchone()[0] == "Started a new pi session."
     assert not adapter.drafts
     await adapter.route(ws, "/oai\nHallo")
     item = bridge.queue.get_nowait()

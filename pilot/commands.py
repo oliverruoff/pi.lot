@@ -31,7 +31,7 @@ class Commands:
         if command is None:
             return False  # Forward unknown commands (including skills) to pi.
         if self.bridge.cfg.android_only and command.handler is Commands._contacts:
-            await self.bridge.replies.send(context.bot, "Telegram-Kontakte sind deaktiviert.")
+            await self.bridge.replies.send(context.bot, "Telegram contacts are disabled.")
             return True
         await command.handler(self, "/" + command.name, arg.strip(), context)
         return True
@@ -90,7 +90,7 @@ class Commands:
         used, window = usage.get("tokens"), usage.get("contextWindow")
         reply = "Context usage unavailable."
         if used is not None and window:
-            reply = f"{used:,} / {window:,} tokens".replace(",", ".")
+            reply = f"{used:,} / {window:,} tokens"
         await self.bridge.replies.send(context.bot, reply)
 
     async def _behavior(self, _cmd: str, _arg: str, context: ContextTypes.DEFAULT_TYPE) -> None:

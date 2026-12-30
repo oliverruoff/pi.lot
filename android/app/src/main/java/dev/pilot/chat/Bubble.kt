@@ -203,12 +203,12 @@ fun Bubble(line: Line, time: String, markwon: Markwon, dark: Boolean, pixel: Boo
     }
     if (confirm) {
         val title = Chat.sessions[line.session]?.takeUnless { it.isBlank() || it == "Untitled" }
-        AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Session wechseln?") },
-            text = { Text("Zu Session #${line.session}${title?.let { " „$it“" }.orEmpty()} wechseln?") },
+        AlertDialog(onDismissRequest = { confirm = false }, title = { Text("Switch sessions?") },
+            text = { Text("Switch to session #${line.session}${title?.let { " “$it”" }.orEmpty()}?") },
             confirmButton = {
-                TextButton({ confirm = false; Chat.send("/session ${line.session}") }) { Text("Wechseln") }
+                TextButton({ confirm = false; Chat.send("/session ${line.session}") }) { Text("Switch") }
             },
-            dismissButton = { TextButton({ confirm = false }) { Text("Abbrechen") } })
+            dismissButton = { TextButton({ confirm = false }) { Text("Cancel") } })
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
         Box(Modifier.fillMaxWidth(.88f).wrapContentWidth(if (mine) Alignment.End else Alignment.Start)) {
@@ -225,7 +225,7 @@ fun Bubble(line: Line, time: String, markwon: Markwon, dark: Boolean, pixel: Boo
                         fontSize = 10.sp, lineHeight = 14.sp)
                     if (line.waiting) {
                         Icon(Icons.Default.Schedule, null, Modifier.padding(start = 9.dp, end = 4.dp).size(13.dp), tint = accent)
-                        Text("In der Warteschlange", color = accent, fontSize = 11.sp, lineHeight = 14.sp,
+                        Text("Queued", color = accent, fontSize = 11.sp, lineHeight = 14.sp,
                             fontWeight = FontWeight.SemiBold)
                     } else if (mine) Icon(Icons.Default.DoneAll, null, Modifier.padding(start = 4.dp).size(13.dp), tint = accent)
                     if (live) Dots(accent)
@@ -235,7 +235,7 @@ fun Bubble(line: Line, time: String, markwon: Markwon, dark: Boolean, pixel: Boo
                     (fadeIn(tween(190, 60)) + slideInVertically { 14 })
                         .togetherWith(fadeOut(tween(120)) + slideOutVertically { -12 })
                         .using(SizeTransform(clip = true) { _, _ -> tween(240) })
-                }, label = "Neue Antwort") { item ->
+                }, label = "New reply") { item ->
                     when {
                         item.role == "panel" -> Panels.views.find { it.message == item.id }?.let { InlinePanel(it) }
                         item.role.endsWith("file") -> CompositionLocalProvider(LocalContentColor provides ink) {
@@ -260,11 +260,11 @@ fun Bubble(line: Line, time: String, markwon: Markwon, dark: Boolean, pixel: Boo
                 }
             }
             DropdownMenu(expanded = actions, onDismissRequest = { actions = false }) {
-                DropdownMenuItem({ Text("Kopieren") }, {
+                DropdownMenuItem({ Text("Copy") }, {
                     context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("pi.lot", line.text))
                     actions = false
                 }, leadingIcon = { Icon(Icons.Default.ContentCopy, null) })
-                DropdownMenuItem({ Text("Teilen …") }, {
+                DropdownMenuItem({ Text("Share…") }, {
                     val file = Attachments.available[line.id]?.takeIf { it.isFile }
                     val intent = Intent(Intent.ACTION_SEND)
                     if (file != null) {
@@ -276,7 +276,7 @@ fun Bubble(line: Line, time: String, markwon: Markwon, dark: Boolean, pixel: Boo
                         intent.type = "text/plain"
                         intent.putExtra(Intent.EXTRA_TEXT, line.text)
                     }
-                    context.startActivity(Intent.createChooser(intent, "Weiterleiten"))
+                    context.startActivity(Intent.createChooser(intent, "Share"))
                     actions = false
                 }, leadingIcon = { Icon(Icons.Default.Share, null) })
             }
@@ -286,11 +286,11 @@ fun Bubble(line: Line, time: String, markwon: Markwon, dark: Boolean, pixel: Boo
 
 @Composable
 private fun Dots(color: Color) {
-    val transition = rememberInfiniteTransition(label = "Antwort")
+    val transition = rememberInfiniteTransition(label = "Reply")
     Row(Modifier.padding(start = 6.dp)) {
         repeat(3) { n ->
             val y by transition.animateFloat(0f, -3f, infiniteRepeatable(tween(345), RepeatMode.Reverse,
-                StartOffset(110 * n)), label = "Punkt")
+                StartOffset(110 * n)), label = "Dot")
             Box(Modifier.padding(start = 3.dp).offset { IntOffset(0, y.dp.roundToPx()) }.size(4.dp).background(color, CircleShape))
         }
     }

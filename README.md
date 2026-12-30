@@ -12,7 +12,7 @@
 
 **pi.lot** connects the [pi Coding Agent](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) to Telegram, the [native Android app](android/README.md), or both. You can chat with pi to write code, research topics and manage files.
 
-Telegram is the default. Android can run independently or share the same sessions and queues with Telegram. In the [Android chat](android/README.md#chat-and-commands), type `/` for command suggestions or use **⋮ → Im Chat suchen** to search recent messages, file captions and answers to agent questions.
+One backend serves both clients. With no bot token it starts in Android mode. You can also use Telegram alone or share pi sessions and queues between clients. In the [Android chat](android/README.md#chat-and-commands), type `/` for command suggestions or use **⋮ → Search chat** to search recent messages, file captions and answers to agent questions.
 
 ## Contents
 
@@ -22,7 +22,7 @@ Telegram is the default. Android can run independently or share the same session
 - [Important Settings](#important-settings)
 - [Bundled Skills](#bundled-skills)
 - [Adding Custom Skills](#adding-custom-skills)
-- [Telegram Commands](#telegram-commands)
+- [Chat commands](#chat-commands)
 - [Sessions](#sessions)
 - [Cronjobs — Reminders & Automation](#cronjobs)
 - [Acknowledgements](#acknowledgements)
@@ -54,14 +54,15 @@ The small modules around that flow each have one job:
 | Module | Responsibility |
 |--------|----------------|
 | `pilot/__main__.py` | Starts the application for `python -m pilot` |
-| `pilot/app.py` | Wires components together and routes Telegram updates |
+| `pilot/app.py` | Starts the selected clients and routes Telegram updates |
+| `companion/` | Handles Android pairing, chat, files and live views |
 | `pilot/commands.py` | Defines slash commands, aliases, help, buttons and menu entries |
 | `pilot/queue.py` | Runs prompts and session changes in order, handles stop and retries |
 | `pilot/sessions.py` | Lists, switches and remembers sessions; handles idle timeouts |
 | `pilot/events.py` | Translates pi events into reply updates |
 | `pilot/replies.py` | Owns the current reply, typing indicator, Telegram edits and final delivery |
 | `pilot/extension_ui.py` | Handles interactive questions and callbacks |
-| `pilot/inbox.py`, `pilot/outbox.py` | Read scheduled prompts and deliver queued Telegram messages |
+| `pilot/inbox.py`, `pilot/outbox.py` | Read scheduled prompts and deliver queued messages and files |
 | `pilot/persistence.py` | Reads and writes authorization, behavior and settings |
 | `pilot/workers.py` | Tracks live sessions and stops idle background processes |
 | `pilot/config.py` | Loads and persists configuration |
@@ -88,47 +89,49 @@ with the bridge through pi or the small file inboxes under `/workspace/data`.
 
 ## Quick Start
 
-For **Android without Telegram**, set `PILOT_ANDROID_ONLY=1` in `.env` and follow the [Android setup and local pairing guide](android/README.md#connect-over-tailscale). No Telegram token or IDs are required.
-
-The steps below use **Telegram**. Get a [bot token](https://core.telegram.org/bots/tutorial#obtain-your-bot-token) from [@BotFather](https://t.me/botfather). For both clients, also set `PILOT_COMPANION=1` and follow the Android guide.
-
-### Option 1: Using `deploy.sh` (recommended)
+Install Git and start Docker on the computer that will run pi.lot. For Android,
+install the [app](android/README.md#install-the-app) and sign the phone and
+server into the same Tailscale network, or use your own HTTPS proxy.
 
 ```bash
-# 1. Clone the repo
 git clone https://github.com/oliverruoff/pi.lot.git
 cd pi.lot
-
-# 2. Edit environment variables
-cp .env.example .env
-# Uncomment TELEGRAM_BOT_TOKEN in .env and enter your token
-
-# 3. Start
-./deploy.sh
+./deploy.sh setup
 ```
 
-The script builds the Docker image, starts the container, and makes sure your data is preserved.
+Already in the checkout? Run **`./deploy.sh setup`**. The wizard saves your
+choice in `.env`, builds the required image and starts one backend.
 
-### Option 2: Manual Docker
+| Choose | Next step |
+|---|---|
+| **1 · Android** (Enter) | No bot, token or Telegram account required. If offered, approve Tailscale Serve. Scan the terminal QR code in pi.lot, check the destination and tap **Connect**. |
+| **2 · Telegram** | Paste your [@BotFather](https://t.me/botfather) token at the hidden prompt. Send **`/start`** privately to the bot right away. The first user becomes the owner. |
+| **3 · Both** | Set up the bot as above, then run **`./deploy.sh pair`** on the server. Choose where to receive replies with `/toggle app` or `/toggle telegram`. |
+
+**[Choose an AI provider](#connect-and-select-a-model)** by sending `/connect` in the chat. You can sign in
+with OpenAI or use an OpenRouter key, then choose a model. Skip this step if
+pi already has a configured provider.
+
+- **New phone or expired code** — Run `./deploy.sh pair` for a new three-minute
+  code. You can also paste the whole address and code into **Server URL**.
+  See [HTTPS and pairing](android/README.md#connect-over-tailscale) for alternatives.
+- **Change clients** — Run `./deploy.sh setup` again. The wizard preserves the
+  workspace, custom settings and any existing bot token in `.env`. Android
+  mode leaves the token out of the running service.
+- **Update** — Run `./deploy.sh` to update the checked-out branch and redeploy
+  with the saved settings. Updates do not generate pairing codes.
+- **Revoke all phones** — Run `./deploy.sh unpair` on the server.
+
+### Manual Docker
+
+For Android or both clients use the [companion image](android/README.md#manual-docker).
+For Telegram alone, set `TELEGRAM_BOT_TOKEN` in `.env` and run
 
 ```bash
-# 1. Clone repo and edit .env (see above)
-git clone https://github.com/oliverruoff/pi.lot.git
-cd pi.lot
-cp .env.example .env
-# Uncomment TELEGRAM_BOT_TOKEN and enter your token
-
-# 2. Build and start
 docker build -t pi-lot .
-docker run -d \
-  --name pi-lot \
-  --env-file .env \
-  -v "$PWD/workspace:/workspace" \
-  --restart unless-stopped \
-  pi-lot
+docker run -d --name pi-lot --env-file .env --restart unless-stopped \
+  -v "$PWD/workspace:/workspace" pi-lot
 ```
-
-Your bot is now live. Message it on Telegram — you are automatically the first and only authorized user.
 
 ### Important: Persist Your Data
 
@@ -140,7 +143,7 @@ Make sure to mount the `/workspace` directory as a volume (see examples above). 
 - Saved memories
 - Cronjobs and received files
 
-Without this volume, all data is lost when the container restarts.
+Without this volume, the next container replacement loses the workspace.
 
 The behavior prompt lives exclusively in `/workspace/BEHAVIOR.md` (typically
 `./workspace/BEHAVIOR.md` on the host). It is initialized from the bundled
@@ -157,15 +160,49 @@ All settings are configured via environment variables — either in the `.env` f
 
 | Variable | Description |
 |----------|-------------|
-| `TELEGRAM_BOT_TOKEN` | Required for Telegram, including when using both clients |
-| `PILOT_COMPANION=1` | Add Android alongside Telegram |
-| `PILOT_ANDROID_ONLY=1` | Enable Android on its own. This requires the companion image and disables Telegram. |
+| `PILOT_MODE` | `android`, `telegram` or `both`. Explicit selection takes precedence over legacy switches. |
+| `TELEGRAM_BOT_TOKEN` | Required for `telegram` and `both`. The legacy name `BOT_TOKEN` still works. |
 
-### Model & AI Provider (at least one required)
+Without `PILOT_MODE`, a bot token selects Telegram. Add `PILOT_COMPANION=1`
+to include Android. Without a token or with `PILOT_ANDROID_ONLY=1` the
+backend uses Android alone. For unattended installs, put these settings in
+`.env` before running `./deploy.sh`.
 
-pi needs access to an AI model to respond. You can use any model supported by the pi Coding Agent. Check the [pi documentation](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) from Earendil Works for the list of supported providers and their required environment variables.
+**Upgrading an older workspace** — Supply the token in `.env` if you want to
+use Telegram. The backend no longer loads or saves tokens in
+`data/config.json`. Saved owner IDs remain available when Telegram is enabled again.
 
-> **Tip:** You can also set `PI_ARGS=--model <provider>/<model>` to choose a specific model. If omitted, pi picks a sensible default.
+### Connect and select a model
+
+Provider credentials, model and thinking are optional at startup. Run `/connect`
+(or `/connect openrouter` / `/connect openai-codex`) in the Android app or the private
+Telegram chat. The routine connects the provider, shows available models as
+paged buttons and then shows the model's supported thinking levels. OpenRouter uses an API key.
+`openai-codex` uses pi's native OpenAI subscription OAuth login. For a remote container,
+choose the device-code login. Open the link and enter the code on the OpenAI page.
+Alternatively, paste the full callback URL when using browser login.
+Use `/cancel` to cancel. Device login expires after at most five minutes.
+
+- `/model openrouter/anthropic/claude-sonnet-4.6` selects a connected model.
+- `/model` opens the provider/model button picker.
+- `/thinking low` sets a supported thinking level. Unsupported values produce an
+  error and leave the previous level unchanged.
+- `/thinking` shows the current level and offers supported levels as buttons.
+
+These commands use pi's model registry, capability checks, credential storage and
+settings. Docker stores pi credentials and settings in `PILOT_DATA_DIR`
+(`pi-auth.json` and `pi-settings.json`) so they survive redeploys. API keys entered
+in Telegram pass through Telegram chat history. OAuth does not require sending
+your OpenAI password to the bot.
+
+For environment-based setup, optionally use the existing
+`PI_ARGS=--provider openrouter --model anthropic/claude-sonnet-4.6 --thinking low`.
+These flags supply the initial defaults. Once a model or thinking level is
+selected in chat, pi.lot saves both in pi's settings and restores that
+selection across new sessions, session switches and process restarts. Saved
+selections take precedence over startup flags until another selection is made.
+
+For other providers, see the [pi documentation](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) for supported environment variables.
 
 ### Optional Settings
 
@@ -190,7 +227,7 @@ Skills are extensions that give pi additional capabilities. The following skills
 | **home-assistant** | Controls your smart home (devices, automations) | `HOME_ASSISTANT_TOKEN` (optional `HOME_ASSISTANT_URL`) |
 | **cronjobs** | Creates scheduled tasks and reminders | None |
 | **browser-control** | Controls a browser (open pages, screenshots, clicks) | None |
-| **backup-n-restore** | Sends portable backups through Telegram and safely restores them | None |
+| **backup-n-restore** | Sends portable backups to the active chat and safely restores them | None |
 
 > **How to activate a skill:** Just ask pi — e.g. "Search the web for..." or "Read my unread emails". pi automatically detects which skill fits and uses it. If a skill needs an API key and it is missing, pi will tell you.
 
@@ -221,12 +258,13 @@ If you prefer to do it yourself:
 
 ---
 
-## Telegram Commands
+## Chat commands
 
-pi.lot understands a few direct commands. Just type them in the chat:
+Use these commands in the app or the private bot chat. Contact commands require Telegram.
 
 | Command | Function |
 |---------|----------|
+| `/connect`, `/model`, `/thinking` | Configure your AI provider, model and reasoning level |
 | `/new` | Starts a new conversation (new session) |
 | `/sessions` | Shows saved sessions |
 | `/btw <text>` | Runs a prompt in a new background session without switching |
@@ -263,7 +301,7 @@ unsubscribe; for the main user, `/stop` still aborts the current run.
 Invitations work only in private chats. Expired invitations can be removed and
 recreated with `/removeuser` and `/adduser`.
 
-All other commands (e.g. `/login`, `/model`, `/settings`, `/skill:name`) are forwarded directly to pi.
+Unknown slash commands and skills are forwarded directly to pi.
 
 ---
 
@@ -311,35 +349,3 @@ pi creates the task, saves it in **`/workspace/data/cronjobs.json`**, and handle
 ## Acknowledgements
 
 pi.lot is built on top of the excellent [pi Coding Agent](https://github.com/earendil-works/pi/tree/main/packages/coding-agent). A huge **thank you** to **Earendil Works** for developing this impressive AI coding harness!
-
-
-### Connect and select a model in Telegram
-
-Provider credentials, model and thinking are optional at startup. Run `/connect`
-(or `/connect openrouter` / `/connect openai-codex`) in the authorized private
-Telegram chat. The routine connects the provider, shows available models as
-paged buttons and then shows the model's supported thinking levels. OpenRouter uses an API key;
-`openai-codex` uses pi's native OpenAI subscription OAuth login. Choose the
-headless device-code login for a remote container: tap **Code kopieren** in Telegram,
-then paste the code on the OpenAI page. Alternatively, paste the full callback URL
-when using browser login. `/cancel` cancels a dialog; device login expires after
-at most five minutes.
-
-- `/model openrouter/anthropic/claude-sonnet-4.6` selects a connected model.
-- `/model` opens the provider/model button picker.
-- `/thinking low` sets a supported thinking level. Unsupported values produce an
-  error and leave the previous level unchanged.
-- `/thinking` shows the current level and offers supported levels as buttons.
-
-These commands use pi's model registry, capability checks, credential storage and
-settings. Docker stores pi credentials and settings in `PILOT_DATA_DIR`
-(`pi-auth.json` and `pi-settings.json`) so they survive redeploys. API keys entered
-in Telegram pass through Telegram chat history. OAuth does not require sending
-your OpenAI password to the bot.
-
-For environment-based setup, optionally use the existing
-`PI_ARGS=--provider openrouter --model anthropic/claude-sonnet-4.6 --thinking low`.
-These flags supply the initial defaults. Once a model or thinking level is
-selected through Telegram, pi.lot saves both in pi's settings and restores that
-selection across new sessions, session switches and process restarts. Saved
-selections take precedence over startup flags until another selection is made.

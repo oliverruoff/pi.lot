@@ -227,7 +227,7 @@ async def test_device_login_notification_copies_only_the_code_without_answering_
     args, kwargs = app.app.bot.send_message.call_args
     assert args == (12345, message)
     buttons = kwargs["reply_markup"].to_dict()["inline_keyboard"]
-    assert buttons == [[{"text": "Code kopieren", "copy_text": {"text": "ABCD-EFGH"}}]]
+    assert buttons == [[{"text": "Copy code", "copy_text": {"text": "ABCD-EFGH"}}]]
     assert app.pending_ui is pending
     app.pi.extension_ui_response.assert_not_awaited()
 

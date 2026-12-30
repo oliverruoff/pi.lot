@@ -118,7 +118,7 @@ internal fun SessionPullIndicator(pull: SessionPull, modifier: Modifier) {
             val ink = if (complete) colors.onPrimary else colors.primary
             CircularProgressIndicator({ fraction }, Modifier.size(46.dp), color = ink, strokeWidth = 4.dp,
                 trackColor = ink.copy(alpha = .14f), gapSize = 0.dp)
-            Icon(if (complete) Icons.Default.Check else Icons.Default.Add, "Neue Session", tint = ink)
+            Icon(if (complete) Icons.Default.Check else Icons.Default.Add, "New session", tint = ink)
         }
     }
 }

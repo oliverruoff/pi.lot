@@ -11,8 +11,8 @@ android {
         applicationId = "dev.pilot.chat"
         minSdk = 28
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.3.9"
+        versionCode = 14
+        versionName = "0.4.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     buildFeatures { compose = true }
@@ -39,6 +39,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
     implementation("io.noties.markwon:core:4.6.2")
     implementation("io.noties.markwon:html:4.6.2")
     implementation("io.noties.markwon:ext-strikethrough:4.6.2")

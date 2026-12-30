@@ -71,17 +71,17 @@ class ChatTest {
             Chat.appAlertsAfter = 0
             Chat.visible = true
             Chat.active = 4
-            Chat.sessions = mapOf(3 to "Musik", 4 to "Flugplanung")
+            Chat.sessions = mapOf(3 to "Music", 4 to "Flight planning")
             Chat.commands = listOf(
-                Slash("/new", "", "Neue Session", "", false),
+                Slash("/new", "", "New session", "", false),
                 Slash("/oai", "", "OpenAI", "", true)
             )
             Chat.lines = listOf(
-                Line(1, 3, "user", "Wie wird das Wetter?", now - 130),
-                Line(2, 3, "assistant", "**Zürich** · 17 °C, leicht bewölkt.", now - 118),
-                Line(3, 4, "user", "Kannst du mir den Flugplan schicken?", now - 11),
-                Line(4, 4, "assistant", "Gerne. Hier ist dein **Flugplan** für heute.\n\n- Abflug 10:40 Uhr\n- Ankunft 11:15 Uhr", now - 4),
-                Line(5, 4, "file", "Flugplan.pdf", now, 4500000)
+                Line(1, 3, "user", "What’s the weather forecast?", now - 130),
+                Line(2, 3, "assistant", "**Zurich** · 17 °C, partly cloudy.", now - 118),
+                Line(3, 4, "user", "Can you send me the flight plan?", now - 11),
+                Line(4, 4, "assistant", "Sure. Here’s your **flight plan** for today.\n\n- Departure 10:40\n- Arrival 11:15", now - 4),
+                Line(5, 4, "file", "Flight plan.pdf", now, 4500000)
             )
             Chat.socket = wire
             Chat.online = true
@@ -103,6 +103,61 @@ class ChatTest {
 
     private fun screen() {
         rule.setContent { MaterialTheme { Conversation {} } }
+    }
+
+    @Test fun pairingChecksQrAndRequiresConfirmation() {
+        val url = "https://server.example.ts.net:8443/"
+        val code = "0123456789abcdef"
+        var scanned: String? = null
+        var sent: Pair<String, String>? = null
+        rule.setContent {
+            MaterialTheme {
+                Pairing(scan = { _, result -> result(scanned) }) { address, key -> sent = address to key }
+            }
+        }
+        val scan = rule.onNodeWithText("Scan QR code")
+        val confirm = rule.onNodeWithText("Connect")
+        scan.performClick()
+        rule.onNodeWithText("Scanner unavailable", substring = true).assertExists()
+        for (invalid in listOf("http://server/", "https://user:pass@server/", "$url?key=x", "$url#secret")) {
+            scanned = "$invalid $code"
+            scan.performClick()
+            rule.onNodeWithText("Invalid pi.lot code", substring = true).assertExists()
+            confirm.assertIsNotEnabled()
+        }
+        scanned = "$url $code"
+        scan.performClick()
+        rule.onNodeWithText("Server · server.example.ts.net · Port 8443").assertExists()
+        val masked = rule.onNodeWithText(code).fetchSemanticsNode().config
+        assertTrue(SemanticsProperties.Password in masked)
+        assertEquals("•".repeat(code.length), masked[SemanticsProperties.EditableText].text)
+        assertNull(sent)
+        confirm.performScrollTo().performClick()
+        rule.runOnIdle { assertEquals(url to code, sent) }
+    }
+
+    @Test fun pairingAcceptsPasteAndManualEntry() {
+        var sent: Pair<String, String>? = null
+        rule.setContent { MaterialTheme { Pairing { address, key -> sent = address to key } } }
+        val fields = rule.onAllNodes(hasSetTextAction())
+        val confirm = rule.onNodeWithText("Connect")
+        fields[0].performTextReplacement("https://server.example:8443/  0123456789ABCDEF")
+        confirm.assertIsEnabled().performScrollTo().performClick()
+        rule.runOnIdle { assertEquals("https://server.example:8443/" to "0123456789abcdef", sent) }
+        fields[1].performTextReplacement("12345")
+        confirm.assertIsNotEnabled()
+        fields[0].performTextReplacement("https://home.example/chat")
+        fields[1].performTextReplacement("0987654321fedcba")
+        confirm.assertIsEnabled().performScrollTo().performClick()
+        rule.runOnIdle { assertEquals("https://home.example/chat" to "0987654321fedcba", sent) }
+    }
+
+    @Test fun pairingOffersProviderSetupInFreshChat() {
+        Chat.lines = listOf(Line(1, 4, "startup", "pi.lot started", now))
+        Chat.commands = listOf(Slash("/connect", "", "Provider", "", false))
+        screen()
+        rule.onNodeWithText("Set up AI provider · /connect").performClick()
+        rule.runOnIdle { assertEquals("/connect", wire.sent.last().getString("text")) }
     }
 
     private fun capture(name: String) {
@@ -145,15 +200,15 @@ class ChatTest {
             }
             rule.onRoot().performTouchInput { click(point) }
         }
-        tapReply("Gerne")
-        rule.onNodeWithText("Session wechseln?").assertDoesNotExist()
-        rule.onNodeWithText("Wie wird das Wetter?").performClick()
-        rule.onNodeWithText("Session wechseln?").assertDoesNotExist()
-        tapReply("Zürich")
-        rule.onNodeWithText("Abbrechen").performClick()
+        tapReply("Sure")
+        rule.onNodeWithText("Switch sessions?").assertDoesNotExist()
+        rule.onNodeWithText("What’s the weather forecast?").performClick()
+        rule.onNodeWithText("Switch sessions?").assertDoesNotExist()
+        tapReply("Zurich")
+        rule.onNodeWithText("Cancel").performClick()
         rule.runOnIdle { assertFalse(wire.sent.any { it.optString("op") == "message" }) }
-        tapReply("Zürich")
-        rule.onNodeWithText("Wechseln").performClick()
+        tapReply("Zurich")
+        rule.onNodeWithText("Switch").performClick()
         rule.runOnIdle {
             assertEquals("/session 3", wire.sent.single { it.optString("op") == "message" }.getString("text"))
             assertEquals(4, Chat.active) // Wait for the server to confirm.
@@ -162,76 +217,76 @@ class ChatTest {
 
     @Test fun cronjobsMenuRequestsCurrentJobs() {
         screen()
-        rule.onNodeWithContentDescription("Menü").performClick()
+        rule.onNodeWithContentDescription("Menu").performClick()
         rule.onNodeWithText("Cronjobs").performClick()
         rule.runOnIdle {
             assertEquals("cronjobs", wire.sent.last().getString("op"))
-            Chat.cronjobs = JSONObject("""{"cronjobs":[{"name":"Wetter","schedule":"@daily","enabled":false,"prompt":"Wetter prüfen"}]}""")
+            Chat.cronjobs = JSONObject("""{"cronjobs":[{"name":"Weather","schedule":"@daily","enabled":false,"prompt":"Check weather"}]}""")
         }
-        rule.onNodeWithText("Wetter").assertIsDisplayed()
-        rule.onNodeWithText("Deaktiviert · @daily").assertIsDisplayed()
-        rule.onNodeWithText("Wetter prüfen").assertIsDisplayed()
-        rule.onNodeWithText("Schließen").performClick()
+        rule.onNodeWithText("Weather").assertIsDisplayed()
+        rule.onNodeWithText("Disabled · @daily").assertIsDisplayed()
+        rule.onNodeWithText("Check weather").assertIsDisplayed()
+        rule.onNodeWithText("Close").performClick()
     }
 
     @Test fun commandsAndStatus() {
         screen()
         rule.onAllNodesWithText("#4").assertCountEquals(3)
         capture("chat")
-        rule.onNodeWithContentDescription("Befehle öffnen").performClick()
-        rule.onNodeWithText("Befehle & Skills").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Open commands").performClick()
+        rule.onNodeWithText("Commands & skills").assertIsDisplayed()
         rule.onNodeWithText("/oai").performClick()
         rule.onNodeWithTag("message").assertTextEquals("/oai ")
-        rule.onNodeWithTag("message").performTextInput("Hallo")
-        rule.onNodeWithTag("message").assertTextEquals("/oai Hallo")
-        rule.onNodeWithContentDescription("Senden").performClick()
+        rule.onNodeWithTag("message").performTextInput("Hello")
+        rule.onNodeWithTag("message").assertTextEquals("/oai Hello")
+        rule.onNodeWithContentDescription("Send").performClick()
         rule.runOnIdle {
             val prompt = wire.sent.last()
-            assertEquals("/oai Hallo", prompt.getString("text"))
+            assertEquals("/oai Hello", prompt.getString("text"))
             Chat.ack(JSONObject().put("request", 99999).put("queued", true))
             assertTrue(Chat.pending)
             Chat.ack(JSONObject().put("request", prompt.getLong("request")).put("queued", true))
             assertTrue(Chat.input.isEmpty())
             assertFalse(Chat.pending)
-            Chat.lines += Line(0, 4, "draft", "Flugplan wird geprüft …", now, phase = "thinking")
+            Chat.lines += Line(0, 4, "draft", "Checking the flight plan…", now, phase = "thinking")
         }
-        rule.onNodeWithText("Flugplan wird geprüft …").assertIsDisplayed()
+        rule.onNodeWithText("Checking the flight plan…").assertIsDisplayed()
         rule.onNodeWithText("Thinking", substring = true).assertDoesNotExist()
-        rule.onNodeWithText("In der Warteschlange").assertDoesNotExist()
+        rule.onNodeWithText("Queued").assertDoesNotExist()
     }
 
     @Test fun androidOnlyHidesTelegramCommandsAndDeliveryHints() {
         val commands = listOf("/toggle", "/adduser", "/users", "/removeuser")
         rule.runOnUiThread {
             Chat.commands += commands.map { Slash(it, "", "Telegram", "", false) }
-            Chat.lines = listOf(Line(99, 4, "file", "Archiv.zip", now, Attachments.maxSize + 1))
+            Chat.lines = listOf(Line(99, 4, "file", "Archive.zip", now, Attachments.maxSize + 1))
             ChatAlerts.delivery(context, JSONObject().put("androidOnly", true))
             assertEquals(listOf("/new", "/oai"), Chat.availableCommands.map { it.name })
         }
         screen()
-        rule.onNodeWithText("Download bis 20 MiB", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Download limit: 20 MiB", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Telegram", substring = true).assertDoesNotExist()
-        rule.onNodeWithContentDescription("Menü").performClick()
-        rule.onNodeWithText("Benachrichtigungen").performClick()
-        rule.onNodeWithText("Direktempfang im Hintergrund").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Menu").performClick()
+        rule.onNodeWithText("Notifications").performClick()
+        rule.onNodeWithText("Instant background delivery").assertIsDisplayed()
         rule.onNodeWithText("/toggle", substring = true).assertDoesNotExist()
         rule.runOnIdle {
             ChatAlerts.delivery(context, JSONObject().put("appAlertsAfter", -1))
             assertFalse(Chat.androidOnly)
             assertEquals(Chat.commands, Chat.availableCommands)
         }
-        rule.onNodeWithText("Aktiv: Telegram · Wechsel mit /toggle").assertIsDisplayed()
+        rule.onNodeWithText("Active: Telegram · Switch with /toggle").assertIsDisplayed()
     }
 
     private fun queuedPrompt(id: String, text: String, session: Int = 4) =
         JSONObject().put("queueId", id).put("session", session).put("role", "user").put("text", text).put("ts", now)
 
     @Test fun queuedPromptsFollowTheDraftAndStartById() {
-        val text = "Prüfe bitte auch die Windverhältnisse."
+        val text = "Please check wind conditions too."
         val first = queuedPrompt("a", text)
         val second = queuedPrompt("b", text)
         val waiting = JSONObject().put("session", 4).put("waiting", 1).put("queuedPrompt", first)
-        val draft = Line(0, 4, "draft", "Flugplan wird geprüft …", now, phase = "thinking")
+        val draft = Line(0, 4, "draft", "Checking the flight plan…", now, phase = "thinking")
         rule.runOnUiThread {
             Chat.append(draft)
             Chat.input = text
@@ -245,14 +300,14 @@ class ChatTest {
             assertEquals(draft, Chat.timeline.dropLast(1).last())
         }
         screen()
-        val label = "In der Warteschlange"
+        val label = "Queued"
         rule.onNodeWithText(label).assertIsDisplayed()
         rule.onNodeWithText(text).assertIsDisplayed()
         rule.onNodeWithText(draft.text).assertIsDisplayed()
         capture("queue")
 
         val keys = rule.runOnIdle {
-            Chat.input = "Nächster Entwurf"
+            Chat.input = "Next draft"
             Chat.updateQueue(waiting.put("waiting", 2).put("queuedPrompt", second))
             Chat.timeline.takeLast(2).map { it.bubble }
         }
@@ -260,7 +315,7 @@ class ChatTest {
         rule.onAllNodesWithText(text).assertCountEquals(2)
         rule.onAllNodesWithText(label).assertCountEquals(2)
         rule.runOnIdle {
-            Chat.append(draft.copy(id = 6, role = "assistant", text = "Geprüft."))
+            Chat.append(draft.copy(id = 6, role = "assistant", text = "Checked."))
             Chat.append(Line(first.put("id", 7)))
             assertEquals(keys, Chat.timeline.takeLast(2).map { it.bubble })
             assertEquals(1, Chat.lines.count { it.text == text })
@@ -271,35 +326,35 @@ class ChatTest {
         rule.runOnIdle {
             Chat.append(Line(second.put("id", 8)))
             assertEquals(keys, Chat.lines.takeLast(2).map { it.bubble })
-            assertEquals("Nächster Entwurf", Chat.input)
+            assertEquals("Next draft", Chat.input)
         }
         rule.onNodeWithText(label).assertDoesNotExist()
         rule.onAllNodesWithText(text).assertCountEquals(2)
     }
 
     @Test fun reconnectReplacesQueuedPromptsAndStopOnlyCancelsListedIds() {
-        val history = JSONArray().put(Line(10, 4, "user", "Schon gesendet", now).snapshot())
-        val draft = JSONArray().put(Line(0, 4, "draft", "Läuft …", now).snapshot())
-        val queue = JSONArray().put(queuedPrompt("a", "Erste")).put(queuedPrompt("b", "Andere Session", 3))
+        val history = JSONArray().put(Line(10, 4, "user", "Already sent", now).snapshot())
+        val draft = JSONArray().put(Line(0, 4, "draft", "Running…", now).snapshot())
+        val queue = JSONArray().put(queuedPrompt("a", "First")).put(queuedPrompt("b", "Another session", 3))
         val packet = JSONObject().put("history", history).put("drafts", draft).put("queuedPrompts", queue)
         rule.runOnIdle {
             assertEquals(1, Chat.restoreHistory(packet).size)
             val keys = Chat.timeline.takeLast(2).map { it.bubble }
             assertEquals(2, Chat.lines.size)
             Chat.disconnected()
-            assertEquals("Schon gesendet", Chat.timeline.single().text)
+            assertEquals("Already sent", Chat.timeline.single().text)
             Chat.restoreHistory(JSONObject().put("history", history).put("drafts", draft))
             Chat.restoreQueue(JSONObject().put("views", JSONArray()).put("queuedPrompts", queue))
             assertEquals(keys, Chat.timeline.takeLast(2).map { it.bubble })
             Chat.updateQueue(JSONObject().put("waiting", 0).put("session", 4).put("cancelled", JSONArray().put("a")))
-            assertEquals(listOf("Schon gesendet", "Läuft …", "Andere Session"), Chat.timeline.map { it.text })
+            assertEquals(listOf("Already sent", "Running…", "Another session"), Chat.timeline.map { it.text })
             Chat.restoreHistory(JSONObject().put("history", history))
-            assertEquals("Schon gesendet", Chat.timeline.single().text)
+            assertEquals("Already sent", Chat.timeline.single().text)
         }
     }
 
     @Test fun sessionPullReversesCancelsAndStartsOnceAtThreshold() {
-        rule.runOnUiThread { Chat.input = "Entwurf" }
+        rule.runOnUiThread { Chat.input = "Draft" }
         screen()
         val list = rule.onNodeWithTag("timeline")
         val indicator = rule.onNodeWithTag("sessionPull")
@@ -334,71 +389,71 @@ class ChatTest {
         indicator.assertDoesNotExist()
         rule.runOnIdle {
             assertEquals(1, wire.sent.size)
-            assertEquals("Entwurf", Chat.input)
+            assertEquals("Draft", Chat.input)
         }
     }
 
     @Test fun scrollingToTheEndOfflineAndSearchCannotStartSessions() {
-        rule.runOnUiThread { Chat.lines = List(48) { Line(it + 1L, 4, "user", "Zeile $it", now) } }
+        rule.runOnUiThread { Chat.lines = List(48) { Line(it + 1L, 4, "user", "Line $it", now) } }
         screen()
         val list = rule.onNodeWithTag("timeline")
         list.performScrollToIndex(2)
         list.performTouchInput { swipeUp() }
-        rule.onNodeWithText("Zeile 47").assertIsDisplayed()
+        rule.onNodeWithText("Line 47").assertIsDisplayed()
         rule.runOnIdle { Chat.online = false }
         list.performTouchInput { swipeUp() }
         rule.runOnIdle { Chat.online = true }
-        rule.onNodeWithContentDescription("Menü").performClick()
-        rule.onNodeWithText("Im Chat suchen").performClick()
+        rule.onNodeWithContentDescription("Menu").performClick()
+        rule.onNodeWithText("Search chat").performClick()
         list.performTouchInput { swipeUp() }
         rule.runOnIdle { assertTrue(wire.sent.none { it.optString("text") == "/new" }) }
     }
 
     @Test fun returnsToBottomOnSend() {
-        rule.runOnUiThread { Chat.lines = List(48) { Line(it + 1L, 4, "user", "Zeile $it", now) } }
+        rule.runOnUiThread { Chat.lines = List(48) { Line(it + 1L, 4, "user", "Line $it", now) } }
         screen()
-        rule.onNodeWithText("Zeile 47").assertIsDisplayed()
+        rule.onNodeWithText("Line 47").assertIsDisplayed()
         rule.onNodeWithTag("timeline").performTouchInput { swipeDown() }
-        rule.onNodeWithTag("message").performTextInput("Hallo")
-        rule.onNodeWithContentDescription("Senden").performClick()
-        rule.runOnIdle { Chat.lines += Line(49, 4, "user", "Neueste Nachricht", now) }
-        rule.onNodeWithText("Neueste Nachricht").assertIsDisplayed()
+        rule.onNodeWithTag("message").performTextInput("Hello")
+        rule.onNodeWithContentDescription("Send").performClick()
+        rule.runOnIdle { Chat.lines += Line(49, 4, "user", "Latest message", now) }
+        rule.onNodeWithText("Latest message").assertIsDisplayed()
     }
 
     @Test fun insertionMovesHistoryUpOnceAndKeepsTypingDuringAcknowledgement() {
-        rule.runOnUiThread { Chat.lines = List(25) { Line(it + 1L, 4, "user", "Zeile $it", now) } }
+        rule.runOnUiThread { Chat.lines = List(25) { Line(it + 1L, 4, "user", "Line $it", now) } }
         screen()
         val editor = rule.onNodeWithTag("message")
-        val previous = rule.onNodeWithText("Zeile 24")
-        editor.performClick().performTextInput("Gesendet")
+        val previous = rule.onNodeWithText("Line 24")
+        editor.performClick().performTextInput("Sent")
         rule.waitForIdle()
-        rule.onNodeWithContentDescription("Senden").performClick()
+        rule.onNodeWithContentDescription("Send").performClick()
         rule.runOnIdle { assertEquals("", Chat.input) }
-        editor.assertIsFocused().performTextInput("Nächster Entwurf")
+        editor.assertIsFocused().performTextInput("Next draft")
         rule.runOnIdle {
             val sent = wire.sent.single { it.getString("op") == "message" }
             Chat.ack(JSONObject().put("request", sent.getLong("request")).put("queued", true))
         }
-        editor.assertIsFocused().assertTextEquals("Nächster Entwurf")
+        editor.assertIsFocused().assertTextEquals("Next draft")
         val start = previous.getUnclippedBoundsInRoot().top
         rule.mainClock.autoAdvance = false
         try {
             rule.runOnUiThread {
-                Chat.lines += Line(26, 4, "user", "Gesendet", now)
-                Chat.lines += Line(0, 4, "draft", "Wird geprüft", now, phase = "thinking")
+                Chat.lines += Line(26, 4, "user", "Sent", now)
+                Chat.lines += Line(0, 4, "draft", "Checking", now, phase = "thinking")
             }
             val positions = List(10) {
                 rule.mainClock.advanceTimeBy(32)
                 val old = previous.getBoundsInRoot()
-                val sent = rule.onNodeWithText("Gesendet").getBoundsInRoot()
+                val sent = rule.onNodeWithText("Sent").getBoundsInRoot()
                 if (sent.bottom > sent.top) assertTrue("$old overlaps $sent", old.bottom <= sent.top)
                 previous.getUnclippedBoundsInRoot().top
             }
             val end = positions.last()
             assertTrue("$start -> $positions", end < start && positions.any { it < start && it > end })
             assertTrue("$positions", positions.zipWithNext().all { (a, b) -> b <= a })
-            rule.onNodeWithText("Gesendet").assertIsDisplayed()
-            rule.onNodeWithText("Wird geprüft").assertIsDisplayed()
+            rule.onNodeWithText("Sent").assertIsDisplayed()
+            rule.onNodeWithText("Checking").assertIsDisplayed()
         } finally {
             rule.mainClock.autoAdvance = true
         }
@@ -406,31 +461,31 @@ class ChatTest {
 
     @Test fun failedSendRestoresDraftAndIgnoresUnrelatedReceipts() {
         rule.runOnIdle {
-            Chat.input = "Behalten"
+            Chat.input = "Keep"
             Chat.send(Chat.input, true)
             val request = wire.sent.single().getLong("request")
             Chat.ack(JSONObject().put("queued", true))
             assertTrue(Chat.pending)
-            Chat.ack(JSONObject().put("request", request).put("error", "Ungültig"))
-            assertEquals("Behalten", Chat.input)
+            Chat.ack(JSONObject().put("request", request).put("error", "Invalid"))
+            assertEquals("Keep", Chat.input)
             assertFalse(Chat.pending)
             Chat.send(Chat.input, true)
-            Chat.input = "Schon weitergetippt"
+            Chat.input = "Already typing"
             Chat.disconnected()
-            assertEquals("Behalten\nSchon weitergetippt", Chat.input)
+            assertEquals("Keep\nAlready typing", Chat.input)
         }
     }
 
     @Test fun multilineSendKeepsHistoryInPlaceUntilTheMessageArrives() {
-        val text = "Erste Zeile\nZweite Zeile\nDritte Zeile\nVierte Zeile"
-        rule.runOnUiThread { Chat.lines = List(25) { Line(it + 1L, 4, "user", "Zeile $it", now) } }
+        val text = "First line\nSecond line\nThird line\nFourth line"
+        rule.runOnUiThread { Chat.lines = List(25) { Line(it + 1L, 4, "user", "Line $it", now) } }
         screen()
-        val previous = rule.onNodeWithText("Zeile 24")
+        val previous = rule.onNodeWithText("Line 24")
         val editor = rule.onNodeWithTag("message")
         editor.performClick().performTextInput(text)
         rule.waitForIdle()
         val start = previous.getUnclippedBoundsInRoot().top
-        rule.onNodeWithContentDescription("Senden").performClick()
+        rule.onNodeWithContentDescription("Send").performClick()
         rule.mainClock.advanceTimeBy(500)
         editor.assertIsFocused()
         assertEquals(start, previous.getUnclippedBoundsInRoot().top)
@@ -444,7 +499,7 @@ class ChatTest {
             assertEquals(start, previous.getUnclippedBoundsInRoot().top)
             rule.runOnUiThread {
                 Chat.lines += Line(26, 4, "user", text, now)
-                Chat.lines += Line(0, 4, "draft", "Fortschritt", now)
+                Chat.lines += Line(0, 4, "draft", "Progress", now)
             }
             val positions = List(12) {
                 rule.mainClock.advanceTimeBy(32)
@@ -459,8 +514,8 @@ class ChatTest {
 
     @Test fun inlineSuggestionsMatchPrefixesAliasesAndSkills() {
         rule.runOnUiThread {
-            Chat.commands += listOf(Slash("/sessions", "", "Übersicht", "", false),
-                Slash("/session", "<id>", "Wechseln", "/s", false),
+            Chat.commands += listOf(Slash("/sessions", "", "Overview", "", false),
+                Slash("/session", "<id>", "Switch", "/s", false),
                 Slash("/context", "", "Tokens", "/c", false))
         }
         screen()
@@ -488,20 +543,20 @@ class ChatTest {
 
     @Test fun telegramOnlyAttachmentsUseLocalCopiesWithoutNetworkRequests() {
         val dir = File(context.cacheDir, "attachments").apply { mkdirs() }
-        val copy = File(dir, "5251").apply { writeText("Gespeichert") }
+        val copy = File(dir, "5251").apply { writeText("Saved") }
         try {
             rule.runOnUiThread {
                 Chat.lines = listOf(
-                    Line(5251, 4, "file", "Lokal.txt", now, telegramOnly = true),
-                    Line(5252, 4, "file", "Archiv.zip", now, telegramOnly = true),
-                    Line(5253, 4, "userfile", "Foto.png", now, 42000, telegramOnly = true)
+                    Line(5251, 4, "file", "Local.txt", now, telegramOnly = true),
+                    Line(5252, 4, "file", "Archive.zip", now, telegramOnly = true),
+                    Line(5253, 4, "userfile", "Photo.png", now, 42000, telegramOnly = true)
                 ).map { Line(it.snapshot()) }
             }
             screen()
-            rule.onNodeWithContentDescription("Speichern").assertIsDisplayed()
-            rule.onAllNodesWithText("Nur in Telegram verfügbar").assertCountEquals(2)
-            rule.onNodeWithText("Archiv.zip").performClick()
-            rule.onNodeWithText("Foto.png").performClick()
+            rule.onNodeWithContentDescription("Save").assertIsDisplayed()
+            rule.onAllNodesWithText("Available only in Telegram").assertCountEquals(2)
+            rule.onNodeWithText("Archive.zip").performClick()
+            rule.onNodeWithText("Photo.png").performClick()
             rule.runOnIdle { assertTrue(wire.sent.isEmpty()) }
         } finally {
             rule.runOnUiThread { Attachments.available.remove(5251) }
@@ -511,12 +566,12 @@ class ChatTest {
 
     @Test fun uploadedPictureUsesItsReceiptAndRestoresWithoutDownload() {
         val dir = File(context.cacheDir, "attachments").apply { mkdirs() }
-        val source = File(dir, "Testbild.png")
+        val source = File(dir, "Test image.png")
         val bitmap = Bitmap.createBitmap(320, 200, Bitmap.Config.ARGB_8888)
         source.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         bitmap.recycle()
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.attachments", source)
-        val photo = Line(5101, 4, "userfile", source.name, now, source.length(), detail = "Über den Wolken")
+        val photo = Line(5101, 4, "userfile", source.name, now, source.length(), detail = "Above the clouds")
         try {
             rule.runOnUiThread {
                 Chat.input = photo.detail
@@ -531,10 +586,10 @@ class ChatTest {
             }
             screen()
             rule.waitUntil(5000) {
-                rule.onAllNodesWithContentDescription("Vorschau: Testbild.png").fetchSemanticsNodes().isNotEmpty()
+                rule.onAllNodesWithContentDescription("Preview: Test image.png").fetchSemanticsNodes().isNotEmpty()
             }
             rule.onNodeWithText(photo.detail).assertIsDisplayed()
-            rule.onNodeWithContentDescription("Speichern").assertIsDisplayed()
+            rule.onNodeWithContentDescription("Save").assertIsDisplayed()
             assertTrue(wire.sent.none { it.getString("op") == "download" })
             capture("sent-photo")
         } finally {
@@ -550,21 +605,21 @@ class ChatTest {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.attachments", source)
         try {
             rule.runOnUiThread {
-                Chat.input = "Mein Anhang"
+                Chat.input = "My attachment"
                 assertFalse(runBlocking { Attachments.send(context, uri) })
                 assertFalse(Chat.pending)
-                assertEquals("Mein Anhang", Chat.input)
+                assertEquals("My attachment", Chat.input)
                 assertTrue(wire.uploads.isEmpty())
-                source.writeText("Beispiel")
+                source.writeText("Example")
                 assertTrue(runBlocking { Attachments.send(context, uri) })
                 assertTrue(Chat.pending)
-                Chat.ack(JSONObject().put("error", "Datei abgelehnt"))
-                assertEquals("Mein Anhang", Chat.input)
+                Chat.ack(JSONObject().put("error", "File rejected"))
+                assertEquals("My attachment", Chat.input)
                 assertFalse(Chat.pending)
                 assertTrue(runBlocking { Attachments.send(context, uri) })
                 Chat.disconnected()
                 assertFalse(Chat.pending)
-                assertEquals("Mein Anhang", Chat.input)
+                assertEquals("My attachment", Chat.input)
                 assertFalse(dir.listFiles().orEmpty().any { it.name.startsWith("send-") })
             }
         } finally {
@@ -586,19 +641,19 @@ class ChatTest {
             } finally {
                 document.close()
             }
-            invalid.writeText("Keine PDF-Datei")
+            invalid.writeText("Invalid PDF file")
             rule.runOnUiThread {
-                Chat.lines = listOf(Line(5102, 4, "userfile", "Plan.PDF", now, pdf.length(), detail = "Mein Plan"),
-                    Line(5103, 4, "userfile", "Anhang.pdf", now, invalid.length()))
+                Chat.lines = listOf(Line(5102, 4, "userfile", "Plan.PDF", now, pdf.length(), detail = "My plan"),
+                    Line(5103, 4, "userfile", "Attachment.pdf", now, invalid.length()))
             }
             screen()
             rule.waitUntil(5000) {
-                rule.onAllNodesWithContentDescription("Vorschau: Plan.PDF").fetchSemanticsNodes().isNotEmpty()
+                rule.onAllNodesWithContentDescription("Preview: Plan.PDF").fetchSemanticsNodes().isNotEmpty()
             }
-            rule.onNodeWithText("Mein Plan").assertIsDisplayed()
-            rule.onNodeWithText("Anhang.pdf").assertIsDisplayed()
-            rule.onNodeWithContentDescription("Vorschau: Anhang.pdf").assertDoesNotExist()
-            rule.onAllNodesWithContentDescription("Speichern").assertCountEquals(2)
+            rule.onNodeWithText("My plan").assertIsDisplayed()
+            rule.onNodeWithText("Attachment.pdf").assertIsDisplayed()
+            rule.onNodeWithContentDescription("Preview: Attachment.pdf").assertDoesNotExist()
+            rule.onAllNodesWithContentDescription("Save").assertCountEquals(2)
             assertTrue(wire.sent.isEmpty())
         } finally {
             rule.runOnUiThread {
@@ -611,7 +666,7 @@ class ChatTest {
     }
 
     @Test fun cancelledPhotoStaysPausedUntilExplicitDownload() {
-        val photo = Line(5123, 4, "userfile", "Flug.png", now, 45000)
+        val photo = Line(5123, 4, "userfile", "Flight.png", now, 45000)
         rule.runOnUiThread {
             Chat.visible = false
             Chat.lines = listOf(photo)
@@ -627,89 +682,89 @@ class ChatTest {
             Chat.lines = emptyList()
         }
         rule.runOnIdle { Chat.lines = listOf(photo) }
-        rule.onNodeWithContentDescription("Herunterladen").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Download").assertIsDisplayed()
         rule.runOnIdle { assertEquals(2, wire.sent.size) }
         rule.onNodeWithText(photo.text).performClick()
         rule.runOnIdle { assertEquals("download", wire.sent.last().getString("op")) }
-        rule.onNodeWithContentDescription("Abbrechen").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Cancel").assertIsDisplayed()
     }
 
     @Test fun choiceIsShownWithItsQuestionAfterHistoryReload() {
-        val question = Question("abc", 3, "select", "Welches Ziel?", "", listOf("Bern", "Wien"), false)
+        val question = Question("abc", 3, "select", "Which destination?", "", listOf("Bern", "Vienna"), false)
         rule.runOnUiThread { Chat.questions = mapOf(3 to question) }
         screen()
-        rule.onNodeWithText("Wien").performClick()
+        rule.onNodeWithText("Vienna").performClick()
         rule.runOnIdle {
             val answer = wire.sent.single { it.getString("op") == "answer" }
             assertEquals("2", answer.getString("answer"))
             assertEquals(3, answer.getInt("session"))
             Chat.questions = emptyMap()
-            val entry = Line(6, 3, "useranswer", "Wien", now, detail = question.title)
+            val entry = Line(6, 3, "useranswer", "Vienna", now, detail = question.title)
             Chat.lines += Line(entry.snapshot())
         }
-        rule.onNodeWithText("Wien").assertIsDisplayed()
+        rule.onNodeWithText("Vienna").assertIsDisplayed()
         rule.onNodeWithText(question.title).assertIsDisplayed()
         rule.onNodeWithText("Bern").assertDoesNotExist()
-        rule.onNodeWithText("Antwort eingeben").assertDoesNotExist()
+        rule.onNodeWithText("Enter answer").assertDoesNotExist()
     }
 
     @Test fun wordSearchIsLiteralAndUnderstandsUmlautsAndAccents() {
         fun matches(query: ChatQuery, text: String) = query.matches(Line(1, 3, "user", text, now))
-        val query = ChatQuery("Öl", words = true)
-        assertTrue(matches(query, "Öl, Salz"))
-        assertTrue(matches(query, "Raps-öl."))
-        assertFalse(matches(query, "Rapsöl"))
-        assertFalse(matches(query, "Öl2"))
-        assertFalse(matches(query, "Öl_x"))
-        assertFalse(matches(query.copy(matchCase = true), "öl"))
+        val query = ChatQuery("Naïve", words = true)
+        assertTrue(matches(query, "Naïve, plain"))
+        assertTrue(matches(query, "Non-naïve."))
+        assertFalse(matches(query, "Nonnaïve"))
+        assertFalse(matches(query, "Naïve2"))
+        assertFalse(matches(query, "Naïve_x"))
+        assertFalse(matches(query.copy(matchCase = true), "NAÏVE"))
         assertFalse(matches(ChatQuery("Cafe", words = true), "Cafe\u0301"))
-        assertTrue(matches(ChatQuery("a.*[b]"), "hier: a.*[b]"))
+        assertTrue(matches(ChatQuery("a.*[b]"), "here: a.*[b]"))
         assertFalse(matches(ChatQuery("a.*[b]"), "ab"))
-        assertTrue(matches(query.copy(words = false), "Rapsöl"))
+        assertTrue(matches(query.copy(words = false), "Nonnaïve"))
         assertFalse(matches(ChatQuery("   "), "    "))
     }
 
     @Test fun searchNavigatesAndFiltersWhileNewRepliesArrive() {
         rule.runOnUiThread {
-            Chat.input = "Entwurf"
-            Chat.lines = listOf(Line(1, 3, "user", "Am Tor warten", now - 60)) +
-                List(25) { Line(it + 2L, 4, "user", "Zwischenzeile $it", now - 12) } +
-                listOf(Line(27, 4, "useranswer", "Nein", now - 3, detail = "Ist das tor offen?"),
-                    Line(28, 4, "userfile", "Bericht.txt", now - 2, 100, detail = "Torte"),
-                    Line(29, 4, "assistant", "Ein **Tor**!", now))
+            Chat.input = "Draft"
+            Chat.lines = listOf(Line(1, 3, "user", "Wait at the Gate", now - 60)) +
+                List(25) { Line(it + 2L, 4, "user", "Middle line $it", now - 12) } +
+                listOf(Line(27, 4, "useranswer", "No", now - 3, detail = "Is the gate open?"),
+                    Line(28, 4, "userfile", "Report.txt", now - 2, 100, detail = "Gateway"),
+                    Line(29, 4, "assistant", "The **Gate**!", now))
         }
         screen()
-        rule.onNodeWithContentDescription("Menü").performClick()
-        rule.onNodeWithText("Im Chat suchen").performClick()
+        rule.onNodeWithContentDescription("Menu").performClick()
+        rule.onNodeWithText("Search chat").performClick()
         val search = rule.onNodeWithTag("search")
-        search.performTextInput("Tor")
-        rule.onNodeWithText("1 von 4").assertIsDisplayed()
-        rule.onNodeWithText("Ganze Wörter").performClick()
-        rule.onNodeWithText("1 von 3").assertIsDisplayed()
-        rule.onNodeWithText("Groß-/Kleinschreibung").performClick()
-        rule.onNodeWithText("1 von 2").assertIsDisplayed()
+        search.performTextInput("Gate")
+        rule.onNodeWithText("1 of 4").assertIsDisplayed()
+        rule.onNodeWithText("Whole words").performClick()
+        rule.onNodeWithText("1 of 3").assertIsDisplayed()
+        rule.onNodeWithText("Match case").performClick()
+        rule.onNodeWithText("1 of 2").assertIsDisplayed()
         rule.runOnIdle {
-            val text = markdownViews().first { it.text.toString() == "Ein Tor!" }.text as Spanned
-            assertTrue(text.getSpans(4, 7, BackgroundColorSpan::class.java).isNotEmpty())
-            assertTrue(text.getSpans(4, 7, StrongEmphasisSpan::class.java).isNotEmpty())
+            val text = markdownViews().first { it.text.toString() == "The Gate!" }.text as Spanned
+            assertTrue(text.getSpans(4, 8, BackgroundColorSpan::class.java).isNotEmpty())
+            assertTrue(text.getSpans(4, 8, StrongEmphasisSpan::class.java).isNotEmpty())
         }
-        rule.onNodeWithContentDescription("Älterer Treffer").performClick()
-        rule.onNodeWithText("Am Tor warten").assertIsDisplayed()
-        rule.runOnIdle { Chat.lines += Line(30, 4, "user", "Noch ein Tor", now) }
-        rule.onNodeWithText("3 von 3").assertIsDisplayed()
-        rule.onNodeWithText("Am Tor warten").assertIsDisplayed()
-        rule.onNodeWithContentDescription("Neuerer Treffer").performClick()
-        rule.onNodeWithText("2 von 3").assertIsDisplayed()
-        search.performTextReplacement("Fehlanzeige")
-        rule.onNodeWithText("Keine Treffer").assertIsDisplayed()
-        rule.onNodeWithContentDescription("Suche schließen").performClick()
-        rule.onNodeWithTag("message").assertTextEquals("Entwurf")
+        rule.onNodeWithContentDescription("Older match").performClick()
+        rule.onNodeWithText("Wait at the Gate").assertIsDisplayed()
+        rule.runOnIdle { Chat.lines += Line(30, 4, "user", "Another Gate", now) }
+        rule.onNodeWithText("3 of 3").assertIsDisplayed()
+        rule.onNodeWithText("Wait at the Gate").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Newer match").performClick()
+        rule.onNodeWithText("2 of 3").assertIsDisplayed()
+        search.performTextReplacement("Not found")
+        rule.onNodeWithText("No matches").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Close search").performClick()
+        rule.onNodeWithTag("message").assertTextEquals("Draft")
     }
 
     @Test fun floatingDateUsesVisibleHistoryAndFadesAfterScrolling() {
         val older = now - 3 * 86400
         rule.runOnUiThread {
-            Chat.lines = List(50) { Line(it + 1L, 4, "user", "Eintrag $it", if (it < 47) older else now) }
+            Chat.lines = List(50) { Line(it + 1L, 4, "user", "Entry $it", if (it < 47) older else now) }
         }
         screen()
         val day = rule.onNodeWithTag("floatingDate")
@@ -717,14 +772,14 @@ class ChatTest {
         rule.onNodeWithTag("timeline").performTouchInput {
             swipe(center.copy(y = height * .35f), center.copy(y = height * .70f), 600)
         }
-        val expected = SimpleDateFormat("d. MMMM yyyy", Locale.GERMAN).format(Date(older * 1000))
+        val expected = SimpleDateFormat("MMMM d, yyyy", Locale.ENGLISH).format(Date(older * 1000))
         day.assertIsDisplayed().assertTextEquals(expected)
-        rule.runOnIdle { Chat.lines += Line(51, 4, "user", "Gerade angekommen", now) }
-        rule.onNodeWithText("Gerade angekommen").assertIsNotDisplayed()
+        rule.runOnIdle { Chat.lines += Line(51, 4, "user", "Just arrived", now) }
+        rule.onNodeWithText("Just arrived").assertIsNotDisplayed()
         rule.mainClock.advanceTimeBy(1900)
         day.assertDoesNotExist()
-        rule.onNodeWithContentDescription("Zum Ende").performClick()
-        rule.onNodeWithText("Gerade angekommen").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Scroll to bottom").performClick()
+        rule.onNodeWithText("Just arrived").assertIsDisplayed()
     }
 
     @Test fun silentSocketAllowsCatchUp() {
@@ -762,14 +817,14 @@ class ChatTest {
     @Test fun typedMessageCanBeSentOnceAfterReconnecting() {
         screen()
         val editor = rule.onNodeWithTag("message")
-        val send = rule.onNodeWithContentDescription("Senden")
+        val send = rule.onNodeWithContentDescription("Send")
         send.assertIsNotEnabled()
-        editor.performClick().performTextInput("Hallo")
+        editor.performClick().performTextInput("Hello")
         send.assertIsEnabled()
         rule.runOnIdle { Chat.disconnected() }
         editor.performTextInput(" Pilot")
-        editor.assertTextEquals("Hallo Pilot")
-        rule.onNodeWithContentDescription("Erneut verbinden").assertIsEnabled()
+        editor.assertTextEquals("Hello Pilot")
+        rule.onNodeWithContentDescription("Reconnect").assertIsEnabled()
         rule.runOnIdle {
             assertTrue(wire.sent.isEmpty())
             Chat.online = true
@@ -777,7 +832,7 @@ class ChatTest {
         send.assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
         rule.runOnIdle {
             val prompt = wire.sent.single { it.getString("op") == "message" }
-            assertEquals("Hallo Pilot", prompt.getString("text"))
+            assertEquals("Hello Pilot", prompt.getString("text"))
             Chat.ack(JSONObject().put("request", prompt.getLong("request")).put("queued", true))
             assertTrue(Chat.input.isEmpty())
         }
@@ -786,22 +841,22 @@ class ChatTest {
 
     @Test fun shareAndDownload() {
         screen()
-        rule.onNodeWithText("Herunterladen", substring = true).assertIsDisplayed()
-        rule.onNodeWithText("Flugplan.pdf").performTouchInput { longClick() }
-        rule.onNodeWithText("Teilen …").assertIsDisplayed()
-        rule.onNodeWithText("Kopieren").performClick()
-        rule.onNodeWithText("Flugplan.pdf").performClick()
+        rule.onNodeWithText("Download", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Flight plan.pdf").performTouchInput { longClick() }
+        rule.onNodeWithText("Share…").assertIsDisplayed()
+        rule.onNodeWithText("Copy").performClick()
+        rule.onNodeWithText("Flight plan.pdf").performClick()
         rule.runOnIdle {
             assertEquals("download", wire.sent.last().getString("op"))
             Attachments.chunk(context, "F5,0,4500000\n".toByteArray() + ByteArray(2250000))
         }
-        rule.onNodeWithContentDescription("Abbrechen").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Cancel").assertIsDisplayed()
         rule.runOnIdle { assertEquals(2250000L, Attachments.progress[5L]) }
         rule.onNode(hasProgressBarRangeInfo(androidx.compose.ui.semantics.ProgressBarRangeInfo(.5f, 0f..1f)))
             .assertIsDisplayed()
         rule.mainClock.advanceTimeBy(300)
         capture("progress")
-        rule.onNodeWithText("Flugplan.pdf").performClick()
+        rule.onNodeWithText("Flight plan.pdf").performClick()
         rule.runOnIdle {
             assertEquals("cancelDownload", wire.sent.last().getString("op"))
             assertFalse(File(context.cacheDir, "attachments/5.part").exists())
@@ -829,8 +884,8 @@ class ChatTest {
     @Test fun continuingChatNotification() {
         val permission = android.Manifest.permission.POST_NOTIFICATIONS
         if (android.os.Build.VERSION.SDK_INT >= 33) instrument.uiAutomation.grantRuntimePermission(context.packageName, permission)
-        val first = Line(10, 4, "assistant", "Eins", now)
-        val second = Line(11, 3, "assistant", "Zwei", now + 1)
+        val first = Line(10, 4, "assistant", "One", now)
+        val second = Line(11, 3, "assistant", "Two", now + 1)
         ChatAlerts.incoming(context, listOf(first), 9)
         assertTrue(manager.activeNotifications.isEmpty())
         rule.runOnUiThread { Chat.visible = false }
@@ -841,13 +896,13 @@ class ChatTest {
         assertNull(single.getLargeIcon())
         assertNull(NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(single))
         assertEquals("pi.lot · #4", single.extras.getString(Notification.EXTRA_TITLE))
-        assertEquals("Eins", single.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("One", single.extras.getString(Notification.EXTRA_TEXT))
         ChatAlerts.incoming(context, listOf(first, second), 10)
         rule.waitUntil(4000) { manager.activeNotifications.singleOrNull()?.notification?.number == 2 }
         val note = manager.activeNotifications.single().notification
         assertEquals("pi.lot · #3", note.extras.getString(Notification.EXTRA_TITLE))
-        assertEquals("Zwei", note.extras.getString(Notification.EXTRA_TEXT))
-        assertEquals("Zwei\n\npi.lot · #4\nEins", note.extras.getString(Notification.EXTRA_BIG_TEXT))
+        assertEquals("Two", note.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("Two\n\npi.lot · #4\nOne", note.extras.getString(Notification.EXTRA_BIG_TEXT))
         rule.runOnUiThread { Chat.visible = true; ChatAlerts.read(context) }
         rule.waitUntil(4000) { manager.activeNotifications.isEmpty() }
     }
@@ -861,7 +916,7 @@ class ChatTest {
             Chat.visible = false
             ChatAlerts.delivery(context, JSONObject().put("appAlertsAfter", -1))
             ChatAlerts.incoming(context, listOf(old), 9)
-            ChatAlerts.post(context, listOf(Line(0, 4, "question", "Frage", now)))
+            ChatAlerts.post(context, listOf(Line(0, 4, "question", "Question", now)))
             assertTrue(manager.activeNotifications.isEmpty())
             ChatAlerts.delivery(context, JSONObject().put("appAlertsAfter", 11))
             ChatAlerts.incoming(context, listOf(old, fresh), 9)
@@ -888,13 +943,13 @@ class ChatTest {
 
     @Test fun standaloneTableAfterStreamingHasVisibleAlignedCellsAndCopiesMarkdown() {
         val table = """
-            | Flugplatz | Anflug | Abflug |
+            | Airfield | Approach | Departure |
             |:----------|-------:|-------:|
-            | Test Ost | 120 m | 4 km |
-            | Bergstadt West | 250 m | 2 km |
-            | Hafen Nord | 330 m | 3 km |
-            | Wiese Mitte | 440 m | 5 km |
-            | **Gesamt** | **1.140 m** | **14 km** |
+            | Test East | 120 m | 4 km |
+            | Hilltown West | 250 m | 2 km |
+            | North Harbor | 330 m | 3 km |
+            | Central Field | 440 m | 5 km |
+            | **Total** | **1,140 m** | **14 km** |
         """.trimIndent()
         val draft = Line(0, 4, "draft", table.take(100), now, phase = "writing")
         rule.runOnUiThread { Chat.lines = listOf(draft) }
@@ -909,24 +964,24 @@ class ChatTest {
             val cells = rows(view)
             assertTrue(view.width > 200 * context.resources.displayMetrics.density)
             val last = cells.last()
-            assertEquals("Gesamt", last.findLayoutForHorizontalOffset(1)!!.text.toString())
+            assertEquals("Total", last.findLayoutForHorizontalOffset(1)!!.text.toString())
             val value = last.findLayoutForHorizontalOffset(last.cellWidth() + 1)!!
-            assertEquals("1.140 m", value.text.toString())
+            assertEquals("1,140 m", value.text.toString())
             assertEquals(Layout.Alignment.ALIGN_OPPOSITE, value.alignment)
             assertTrue(view.performLongClick())
         }
-        rule.onNodeWithText("Teilen …").assertIsDisplayed()
-        rule.onNodeWithText("Kopieren").performClick()
+        rule.onNodeWithText("Share…").assertIsDisplayed()
+        rule.onNodeWithText("Copy").performClick()
         val clipboard = context.getSystemService(ClipboardManager::class.java)
         assertEquals(table, clipboard.primaryClip!!.getItemAt(0).text.toString())
     }
 
     @Test fun wideTableScrollsIndependentlyOfProseAndFencedCode() {
-        val table = "A | B | C | D | E | F\n---|---|---|---|---|---:\nTest \\| Ost | <b>2</b> | A<br>B | 4 | 5 | 6"
+        val table = "A | B | C | D | E | F\n---|---|---|---|---|---:\nTest \\| East | <b>2</b> | A<br>B | 4 | 5 | 6"
         val renderer = markdownRenderer(context)
         rule.setContent {
             Box(Modifier.width(280.dp)) {
-                MarkdownText("**Plan**\n\n$table\n\n<i>Ende</i>\n\n```md\n$table\n```", renderer, Color.Black, 16.sp, false)
+                MarkdownText("**Plan**\n\n$table\n\n<i>End</i>\n\n```md\n$table\n```", renderer, Color.Black, 16.sp, false)
             }
         }
         rule.waitUntil(5000) {
@@ -939,11 +994,11 @@ class ChatTest {
             assertTrue(grid.width > 280 * context.resources.displayMetrics.density)
             val row = rows(grid).last()
             fun cell(i: Int) = row.findLayoutForHorizontalOffset(i * row.cellWidth() + 1)!!.text as Spanned
-            assertEquals("Test | Ost", cell(0).toString())
+            assertEquals("Test | East", cell(0).toString())
             assertEquals("2", cell(1).toString())
             assertEquals(1, cell(1).getSpans(0, 1, StrongEmphasisSpan::class.java).size)
             assertEquals("A\nB", cell(2).toString())
-            assertTrue(views.any { it.text.startsWith("Ende") && it.text.contains("A | B | C") })
+            assertTrue(views.any { it.text.startsWith("End") && it.text.contains("A | B | C") })
             grid to views.single { it.text.toString() == "Plan" }
         }
         val before = rule.runOnIdle { x(grid) to x(prose) }
@@ -955,14 +1010,14 @@ class ChatTest {
     }
 
     @Test fun searchRevealsAndMarksCellsInWideTables() {
-        val table = "A | B | C | D | E | F\n---|---|---|---|---|---:\nBern | 2 | 3 | 4 | 5 | **Umsteigen**"
+        val table = "A | B | C | D | E | F\n---|---|---|---|---|---:\nBern | 2 | 3 | 4 | 5 | **Transfer**"
         rule.runOnUiThread { Chat.lines = listOf(Line(1, 4, "assistant", table, now)) }
         screen()
-        rule.onNodeWithContentDescription("Menü").performClick()
-        rule.onNodeWithText("Im Chat suchen").performClick()
+        rule.onNodeWithContentDescription("Menu").performClick()
+        rule.onNodeWithText("Search chat").performClick()
         val search = rule.onNodeWithTag("search")
-        search.performTextInput("umsteigen")
-        rule.onNodeWithText("1 von 1").assertIsDisplayed()
+        search.performTextInput("transfer")
+        rule.onNodeWithText("1 of 1").assertIsDisplayed()
         fun checkCell(column: Int, label: String) {
             rule.waitUntil(5000) {
                 rule.runOnUiThread {
@@ -978,33 +1033,33 @@ class ChatTest {
                 }
             }
         }
-        checkCell(5, "Umsteigen")
-        rule.onNodeWithText("Groß-/Kleinschreibung").performClick()
-        rule.onNodeWithText("Keine Treffer").assertIsDisplayed()
+        checkCell(5, "Transfer")
+        rule.onNodeWithText("Match case").performClick()
+        rule.onNodeWithText("No matches").assertIsDisplayed()
         search.performTextReplacement("Bern")
         checkCell(0, "Bern")
     }
 
     @Test fun searchShowsMatchingLineInTallRepliesAndTables() {
-        val text = (1..80).joinToString("\n\n") { if (it == 6) "**Zielort**" else "Zeile $it" }
-        val table = "Flug | Tor\n---|---\n" + (1..50).joinToString("\n") {
+        val text = (1..80).joinToString("\n\n") { if (it == 6) "**Destination**" else "Line $it" }
+        val table = "Flight | Gate\n---|---\n" + (1..50).joinToString("\n") {
             when (it) {
-                7 -> "Genf | **Ankunft**"
-                44 -> "Davos | **Abflug**"
-                else -> "Bern mit Zwischenlandung | $it"
+                7 -> "Geneva | **Arrival**"
+                44 -> "Davos | **Departure**"
+                else -> "Bern with a stopover | $it"
             }
         }
         rule.runOnUiThread {
             Chat.lines = listOf(Line(1, 4, "assistant", text, now), Line(2, 4, "assistant", table, now)) +
-                List(22) { Line(it + 3L, 4, "user", "Weitere Nachricht $it", now) }
+                List(22) { Line(it + 3L, 4, "user", "More messages $it", now) }
         }
         screen()
-        rule.onNodeWithContentDescription("Menü").performClick()
-        rule.onNodeWithText("Im Chat suchen").performClick()
+        rule.onNodeWithContentDescription("Menu").performClick()
+        rule.onNodeWithText("Search chat").performClick()
         val search = rule.onNodeWithTag("search")
         fun checkMatch(query: String, line: (TextView) -> Int?) {
             search.performTextReplacement(query)
-            rule.onNodeWithText("1 von 1").assertIsDisplayed()
+            rule.onNodeWithText("1 of 1").assertIsDisplayed()
             rule.waitForIdle()
             capture("tall-$query")
             rule.runOnIdle {
@@ -1019,11 +1074,11 @@ class ChatTest {
                 assertTrue("$query at $y of $height", y in (height / 5)..(height * 4 / 5))
             }
         }
-        checkMatch("Zielort") { view ->
-            view.text.indexOf("Zielort").takeIf { it >= 0 }?.let { view.layout.getLineForOffset(it) }
+        checkMatch("Destination") { view ->
+            view.text.indexOf("Destination").takeIf { it >= 0 }?.let { view.layout.getLineForOffset(it) }
         }
-        checkMatch("Ankunft") { view -> if (rows(view).size == 51) 7 else null }
-        checkMatch("Abflug") { view -> if (rows(view).size == 51) 44 else null }
+        checkMatch("Arrival") { view -> if (rows(view).size == 51) 7 else null }
+        checkMatch("Departure") { view -> if (rows(view).size == 51) 44 else null }
     }
 
     @Test fun sandboxRendersLocalHtml() {
@@ -1054,11 +1109,11 @@ class ChatTest {
 
     @Test fun windowsFollowSession() {
         screen()
-        val row = JSONObject().put("id", "a").put("format", "html").put("title", "Höhenmesser")
+        val row = JSONObject().put("id", "a").put("format", "html").put("title", "Altimeter")
             .put("content", "<button onclick='this.innerText=123'>Test</button>")
         val packet = JSONObject().put("viewSession", 4).put("views", JSONArray().put(row))
         rule.runOnIdle { Panels.update(packet) }
-        rule.onNodeWithText("Höhenmesser").assertIsDisplayed()
+        rule.onNodeWithText("Altimeter").assertIsDisplayed()
         fun page(container: android.view.View): android.webkit.WebView? {
             if (container is android.webkit.WebView) return container
             if (container is android.view.ViewGroup) for (i in 0 until container.childCount) {
@@ -1067,26 +1122,26 @@ class ChatTest {
             return null
         }
         val first = rule.runOnIdle { requireNotNull(page(rule.activity.window.decorView)) }
-        rule.onNodeWithText("Höhenmesser").performTouchInput { swipeUp() }
+        rule.onNodeWithText("Altimeter").performTouchInput { swipeUp() }
         rule.runOnIdle { Chat.select(3); Panels.update(packet) }
-        rule.onNodeWithText("Höhenmesser").assertDoesNotExist()
+        rule.onNodeWithText("Altimeter").assertDoesNotExist()
         rule.runOnIdle { assertNull(page(rule.activity.window.decorView)) }
         rule.runOnIdle { Chat.select(4); Panels.update(packet) }
         rule.runOnIdle { assertSame(first, page(rule.activity.window.decorView)) }
-        rule.onNodeWithContentDescription("Minimieren").performClick()
-        rule.onNodeWithText("Ansichten", substring = true).performClick()
+        rule.onNodeWithContentDescription("Minimize").performClick()
+        rule.onNodeWithText("Views", substring = true).performClick()
         rule.runOnIdle { assertSame(first, page(rule.activity.window.decorView)) }
-        rule.onNodeWithContentDescription("Ansicht schließen").performClick()
+        rule.onNodeWithContentDescription("Close view").performClick()
         rule.runOnIdle { assertEquals("closeView", wire.sent.last().getString("op")) }
     }
 
     @Test fun requestAndBrowserControlsFollowTheSession() {
         screen()
         val row = JSONObject().put("id", "browser1").put("origin", "https://example.test")
-            .put("name", "Flugplan").put("login", false).put("verification", true)
+            .put("name", "Flight plan").put("login", false).put("verification", true)
             .put("mine", false).put("busy", false)
         rule.runOnIdle { Live.update(JSONArray().put(row)) }
-        rule.onNodeWithText("Öffnen").performClick()
+        rule.onNodeWithText("Open").performClick()
         rule.runOnIdle {
             assertTrue(Live.expanded)
             assertEquals("take", wire.sent.last().getString("op"))
@@ -1097,9 +1152,9 @@ class ChatTest {
             Chat.select(4)
             Live.update(JSONArray().put(row))
         }
-        rule.onNodeWithContentDescription("Tab schließen").performClick()
+        rule.onNodeWithContentDescription("Close tab").performClick()
         rule.onNode(isToggleable()).performClick()
-        rule.onNodeWithText("Schließen").performClick()
+        rule.onNodeWithText("Close").performClick()
         rule.runOnIdle { assertEquals("close-session", wire.sent.last().getString("op")) }
     }
 
@@ -1107,13 +1162,13 @@ class ChatTest {
         screen()
         val w = WindowInfo("browser1", "Demo", "https://example.test", true, false, false, false, emptyList())
         rule.runOnIdle { Live.windows = listOf(w) }
-        rule.onNodeWithText("Öffnen").performClick()
+        rule.onNodeWithText("Open").performClick()
         rule.onNode(isToggleable()).assertIsOff()
-        rule.onNodeWithText("Im pi.lot-Tresor merken").performClick()
+        rule.onNodeWithText("Save in pi.lot vault").performClick()
         rule.onNode(isToggleable()).assertIsOn()
-        rule.onNodeWithText("E-Mail oder Benutzername").performTextInput("test@example.test")
-        rule.onNodeWithText("Passwort").performTextInput("test-only")
-        rule.onNodeWithText("Ausfüllen").performClick()
+        rule.onNodeWithText("Email or username").performTextInput("test@example.test")
+        rule.onNodeWithText("Password").performTextInput("test-only")
+        rule.onNodeWithText("Fill in").performClick()
         rule.runOnIdle {
             val sent = wire.sent.last()
             assertEquals("login", sent.getString("op"))

@@ -64,7 +64,7 @@ def read_session_info(path: str) -> tuple[str, str]:
             if timestamp:
                 try:
                     parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-                    last_time = parsed.strftime("%d.%m. %H:%M")
+                    last_time = parsed.strftime("%Y-%m-%d %H:%M")
                 except ValueError:
                     pass
             break

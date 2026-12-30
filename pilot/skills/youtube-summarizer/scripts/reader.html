@@ -1,4 +1,4 @@
-<!doctype html><html lang="de"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Video Essay</title>
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Video Essay</title>
 <style>
 @font-face{font-family:Essay;src:url(data:font/ttf;base64,FONT_DATA)}
 *{box-sizing:border-box}body{margin:0;display:grid;place-content:center;height:100vh;height:100dvh;background:#101114;color:#191a1c;font:16px Essay,Arial,sans-serif;user-select:none;-webkit-user-select:none;overflow:hidden}
@@ -26,7 +26,7 @@ section.turning:after{z-index:3;background:var(--curl)}
  section:nth-of-type(even){left:50%;transform-origin:left center}
  main:after{content:'';position:absolute;inset:0;pointer-events:none;z-index:1;background:linear-gradient(90deg,transparent 46%,#0003 49.8%,#0007 50%,#0002 50.5%,transparent 54%)}
 }
-</style><main><!--BOOK--><div id="shade"></div><div id="fold"></div><aside></aside></main><nav><button aria-label="Zurück">←</button><output></output><button aria-label="Weiter">→</button></nav>
+</style><main><!--BOOK--><div id="shade"></div><div id="fold"></div><aside></aside></main><nav><button aria-label="Previous page">←</button><output></output><button aria-label="Next page">→</button></nav>
 <script>
 const el=document.querySelector('main'),pages=[...el.querySelectorAll('section')],out=document.querySelector('output'),[prev,next]=document.querySelectorAll('button'),fold=document.querySelector('#fold'),shade=document.querySelector('#shade');
 let index=0,gesture=null,busy=false,topPage,dir=0,progress=0,tilt=0;

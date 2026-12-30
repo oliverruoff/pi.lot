@@ -78,7 +78,7 @@ def app(cfg):
 async def test_context_uses_current_window(app, command):
     app.pi.send = AsyncMock(return_value={'data': {'contextUsage': {'tokens': 12589, 'contextWindow': 1024000}}})
     await app.commands.handle(command, app.app)
-    app.app.bot.send_message.assert_awaited_once_with(12345, '[ 1 : Untitled ]\n\n12.589 / 1.024.000 tokens')
+    app.app.bot.send_message.assert_awaited_once_with(12345, '[ 1 : Untitled ]\n\n12,589 / 1,024,000 tokens')
 
 
 @pytest.mark.asyncio
@@ -177,6 +177,26 @@ async def test_async_keeps_running_and_switch_back_queues_in_original_session(ap
 
 
 LIMIT = "Codex error: The usage limit has been reached"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["No API key found for the selected model.", "No model selected."])
+async def test_first_prompt_without_provider_points_to_chat_setup(app, reason):
+    app.pi.prompt_and_wait.side_effect = RuntimeError(f"{reason}\n\nUse /login to log into a provider.")
+    app.replies.send_final_reply = AsyncMock()
+    await app.jobs._do_prompt(WorkItem("Hello"))
+    reply = app.replies.send_final_reply.await_args.args[0]
+    assert "/connect" in reply and "/login" not in reply
+    assert app.inject_behavior_next
+    app.pi.prompt_and_wait.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_unrelated_prompt_error_keeps_diagnostic(app):
+    app.pi.prompt_and_wait.side_effect = RuntimeError("Service unavailable")
+    app.replies.send_final_reply = AsyncMock()
+    await app.jobs._do_prompt(WorkItem("Hello"))
+    app.replies.send_final_reply.assert_awaited_once_with("Error: Service unavailable")
 
 
 def test_limit_detection_and_wall_clock_alignment():

@@ -155,7 +155,7 @@ class PromptQueue:
                 await self.bridge.ui.cancel()
         elif item.command == "/new":
             await self.bridge.session.new_session()
-            self.bridge.workers.publish(self.bridge, "sessions", "Neue Session gestartet.")
+            self.bridge.workers.publish(self.bridge, "sessions", "Started a new pi session.")
         elif item.command == "/session":
             await self.bridge.session.switch_to(item.session_no)
             self.bridge.workers.publish(self.bridge, "sessions", "")
@@ -214,7 +214,15 @@ class PromptQueue:
             except RuntimeError as error:
                 # RPC rejected the prompt before accepting it. Retry the original.
                 self.bridge.provider_error = str(error)
-                self.bridge.replies.current_text = f"Error: {error}"
+                if self.bridge.provider_error.startswith(("No API key found for ", "No model selected.")):
+                    # pi's terminal /login instructions don't apply in chat.
+                    self.bridge.replies.current_text = (
+                        "Send /connect to sign in and choose an AI model, then resend your message."
+                    )
+                    if not self.bridge.session.has_messages():
+                        self.bridge.inject_behavior_next = True
+                else:
+                    self.bridge.replies.current_text = f"Error: {error}"
             else:
                 # The request is already in pi's history. Don't replay completed tools.
                 prompt = (

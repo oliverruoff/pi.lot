@@ -36,7 +36,11 @@ class Config:
     main_chat_id: int | None = None
     behavior_prompt_path: str = ""
     session_timeout_minutes: int = DEFAULT_SESSION_TIMEOUT_MINUTES
-    android_only: bool = False
+    mode: str = "telegram"
+
+    @property
+    def android_only(self) -> bool:
+        return self.mode == "android"
 
 
 def _env(*keys: str) -> str | None:
@@ -46,6 +50,22 @@ def _env(*keys: str) -> str | None:
         if value:
             return value
     return None
+
+
+def chat_mode() -> str:
+    """Resolve the same deployment choice for Docker and the running backend."""
+    mode = os.getenv("PILOT_MODE", "").strip().lower()
+    token = (_env("TELEGRAM_BOT_TOKEN", "BOT_TOKEN") or "").strip()
+    if not mode:
+        # Older installations used two switches. A fresh workspace needs neither.
+        if os.getenv("PILOT_ANDROID_ONLY", "").strip() == "1" or not token:
+            return "android"
+        return "both" if os.getenv("PILOT_COMPANION", "").strip() == "1" else "telegram"
+    if mode not in ("android", "telegram", "both"):
+        raise ValueError("PILOT_MODE must be android, telegram or both.")
+    if mode != "android" and not token:
+        raise ValueError(f"PILOT_MODE={mode} requires TELEGRAM_BOT_TOKEN. Run ./deploy.sh setup.")
+    return mode
 
 
 def _load_behavior(persisted: dict) -> tuple[str, str]:
@@ -119,23 +139,23 @@ def persist_config(cfg: Config) -> None:
     tmp = path.with_suffix(".json.tmp")
     data = asdict(cfg)
     data.pop("behavior_prompt", None)
-    data.pop("android_only")  # Deployment choice, never inherited from a restored workspace.
+    # A restored workspace must never enable a channel or supply bot credentials.
+    data.pop("mode")
+    data.pop("telegram_bot_token")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     tmp.replace(path)
 
 
 def load_config() -> Config:
     load_dotenv()
+    mode = chat_mode()
 
     data_dir = os.getenv("PILOT_DATA_DIR", DEFAULT_DATA_DIR)
     os.environ.setdefault("PI_CODING_AGENT_SESSION_DIR", str(Path(data_dir) / "pi-sessions"))
 
     persisted = _load_persisted_config(data_dir)
 
-    android_only = os.getenv("PILOT_ANDROID_ONLY", "").strip() == "1"
-    token = _env("TELEGRAM_BOT_TOKEN", "BOT_TOKEN") or persisted.get("telegram_bot_token") or ""
-    if not android_only and not token:
-        raise RuntimeError("TELEGRAM_BOT_TOKEN is required")
+    token = "" if mode == "android" else (_env("TELEGRAM_BOT_TOKEN", "BOT_TOKEN") or "").strip()
 
     workdir = _env("PILOT_WORKDIR", "WORKDIR") or persisted.get("workdir") or DEFAULT_WORKDIR
     behavior_prompt, behavior_prompt_path = _load_behavior(persisted)
@@ -143,7 +163,7 @@ def load_config() -> Config:
     pi_args = _build_pi_args(persisted)
 
     cfg = Config(
-        telegram_bot_token=str(token),
+        telegram_bot_token=token,
         workdir=str(workdir),
         behavior_prompt=behavior_prompt,
         log_level=_env("LOG_LEVEL") or persisted.get("log_level") or DEFAULT_LOG_LEVEL,
@@ -155,8 +175,16 @@ def load_config() -> Config:
         main_chat_id=_as_int(persisted.get("main_chat_id")),
         behavior_prompt_path=behavior_prompt_path,
         session_timeout_minutes=_load_session_timeout(persisted),
-        android_only=android_only,
+        mode=mode,
     )
 
     persist_config(cfg)
     return cfg
+
+
+if __name__ == "__main__":
+    # deploy.sh checks the Docker environment before touching the running service.
+    try:
+        print(chat_mode())
+    except ValueError as error:
+        raise SystemExit(str(error))

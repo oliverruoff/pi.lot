@@ -58,7 +58,7 @@ class ExtensionUI:
                         markup = InlineKeyboardMarkup(
                             [
                                 [
-                                    InlineKeyboardButton("Code kopieren", copy_text=CopyTextButton(code)),
+                                    InlineKeyboardButton("Copy code", copy_text=CopyTextButton(code)),
                                 ]
                             ]
                         )
@@ -162,7 +162,7 @@ class ExtensionUI:
         if private or data.get("cancelled"):
             return
         if event.get("method") == "confirm":
-            label = "Ja" if data["confirmed"] else "Nein"
+            label = "Yes" if data["confirmed"] else "No"
         elif event.get("method") == "select" and data.get("value") in (event.get("options") or []):
             label = data["value"]
         else:

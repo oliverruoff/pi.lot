@@ -42,6 +42,9 @@ class Persistence:
             log.exception("failed to save auth file")
 
     def save_config(self) -> None:
+        if self.bridge.cfg.android_only:
+            # Behavior has its own file. Keep any inactive Telegram owner intact.
+            return
         try:
             self.bridge.cfg = replace(
                 self.bridge.cfg,
