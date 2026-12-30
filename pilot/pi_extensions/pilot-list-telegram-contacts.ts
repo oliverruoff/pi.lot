@@ -3,6 +3,7 @@ import { Type } from "typebox";
 import { contacts } from "./lib/contacts.js";
 
 export default function (pi: ExtensionAPI) {
+  if (process.env.PILOT_ANDROID_ONLY === "1") return;
   pi.registerTool({
     name: "list_telegram_contacts",
     label: "List Telegram Contacts",

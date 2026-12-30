@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING
+
+from telegram import BotCommand
 
 from .models import WorkItem
 
@@ -17,6 +21,25 @@ class SessionWorkers:
         self.live = {initial}
         self.switching = asyncio.Lock()
         self.tasks: set[asyncio.Task] = set()
+        self.observer: Callable | None = None
+        self.attachment: Callable | None = None
+        self.app_file: Callable | None = None
+        self.extra_commands: list[BotCommand] = []
+        self.app_only = False
+
+    def share_file(self, worker, file_id, name, outgoing=False, session=None, size=None, caption=""):
+        if self.attachment:
+            try:
+                self.attachment(worker, file_id, name, outgoing, session, size, caption=caption)
+            except Exception:
+                logging.getLogger(__name__).exception("Attachment observer failed")
+
+    def publish(self, worker: PilotApp, kind: str, text: str, **details: str | list[str]) -> None:
+        if self.observer:
+            try:
+                self.observer(worker, kind, text, **details)
+            except Exception:
+                logging.getLogger(__name__).exception("Chat observer failed")
 
     def find(self, number: int) -> PilotApp | None:
         return next((w for w in self.live if w.active_session_no == number), None)
@@ -24,6 +47,7 @@ class SessionWorkers:
     def select(self, worker: PilotApp) -> None:
         previous = self.active
         self.active = worker
+        self.publish(worker, "sessions", "")
         if previous is not worker and not previous.busy and previous.queue.empty():
             previous.queue.put_nowait(None)  # wake an idle worker so it can exit
 

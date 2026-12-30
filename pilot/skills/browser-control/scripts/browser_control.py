@@ -89,6 +89,7 @@ class BrowserSkill:
         try:
             data = {"url": url, "storage_state": storage_state}
             with open(self.session_state_path, "w", encoding="utf-8") as fh:
+                os.chmod(self.session_state_path, 0o600)
                 json.dump(data, fh, ensure_ascii=False, indent=2)
         except Exception:
             pass
@@ -365,6 +366,7 @@ class BrowserSkill:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Browser control with Playwright")
     parser.add_argument("--session", default="default", help="Session / profile name")
+    parser.add_argument("--page", help="Live page ID")
     parser.add_argument(
         "--headless", action="store_true", default=True, help="Run headless (default)"
     )
@@ -382,6 +384,11 @@ def main() -> int:
     )
 
     sub = parser.add_subparsers(dest="command")
+    sub.add_parser("windows")
+    sub.add_parser("request-login")
+    sub.add_parser("request-control")
+    sub.add_parser("close")
+    sub.add_parser("close-session")
 
     # navigate
     nav = sub.add_parser("navigate", help="Open a URL")
@@ -461,9 +468,30 @@ def main() -> int:
         parser.print_help()
         return 1
 
+    socket_path = "/tmp/pilot-live/browser.sock"
+    if Path(socket_path).is_socket():
+        import socket
+        with socket.socket(socket.AF_UNIX) as client:
+            client.settimeout(330)
+            client.connect(socket_path)
+            client.sendall(json.dumps(dict(vars(args), sessionFile=os.getenv("PILOT_SESSION_FILE"))).encode() + b"\n")
+            result = json.loads(client.makefile("rb").readline())
+            if not result.get("standalone"):
+                out(result)
+                return 0 if result["ok"] else 1
+    if args.page or args.command in ("windows", "request-login", "request-control", "close", "close-session"):
+        die("Live browser unavailable.")
+
+    root = DEFAULT_SESSION_DIR
+    if session_file := os.getenv("PILOT_SESSION_FILE"):
+        import hashlib
+        import re
+        if not re.fullmatch(r"[\w-]{1,60}", args.session):
+            die("Invalid browser session name.")
+        root = os.path.join(root, "by-session", hashlib.sha256(session_file.encode()).hexdigest())
     session_dir = env_path(
         "BROWSER_SESSION_DIR",
-        os.path.join(DEFAULT_SESSION_DIR, args.session),
+        os.path.join(root, args.session),
     )
 
     skill = BrowserSkill(

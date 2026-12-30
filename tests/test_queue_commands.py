@@ -573,3 +573,40 @@ async def test_finished_configuration_clears_stale_dialog_before_next_message(ap
     assert app.pending_ui is None
     assert app.configuration_dialog is False
     app.pi.extension_ui_response.assert_awaited_once_with({"id": "expired-login", "cancelled": True})
+
+
+@pytest.mark.asyncio
+async def test_session_numbers_survive_gaps_parallel_workers_and_restart(app):
+    folder = Path(app.cfg.data_dir) / "pi-sessions"
+    folder.mkdir()
+    original = folder / "first.jsonl"
+    original.touch()
+    app.sessions.clear()
+    app.session.load()
+    assert app.sessions == {1: str(original)}
+
+    app.pi.get_state.return_value = {"sessionFile": str(folder / "unused.jsonl")}
+    assert await app.session.remember_current() == 2
+    worker = app.parallel_worker()
+    news = folder / "news.jsonl"
+    worker.pi.get_state = AsyncMock(return_value={"sessionFile": str(news)})
+    assert await worker.session.remember_current() == 3
+    news.touch()
+    earlier = folder / "a.jsonl"
+    earlier.touch()
+
+    restarted = PilotApp(app.cfg)
+    restarted.session.load()
+    assert restarted.sessions == {1: str(original), 3: str(news), 4: str(earlier)}
+    restarted.pi.switch_session = AsyncMock()
+    await restarted.session.switch_to(3)
+    restarted.pi.switch_session.assert_awaited_once_with(str(news))
+    assert restarted.active_session_no == 3
+
+
+@pytest.mark.asyncio
+async def test_unknown_session_has_distinct_error(app):
+    app.replies.send = AsyncMock()
+    await app.session.switch("940", app.app)
+    assert "Session #940 not found" in app.replies.send.await_args.args[1]
+    assert app.queue.empty()

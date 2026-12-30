@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -27,11 +28,26 @@ class PromptQueue:
 
     async def enqueue_file(self, msg: Any, context: ContextTypes.DEFAULT_TYPE, received_file: str) -> None:
         prompt_text = msg.caption or "User sent a Telegram file."
-        item = WorkItem(f"{prompt_text}\n\nReceived Telegram file saved at: {received_file}")
+        item = WorkItem(f"{prompt_text}\n\nReceived Telegram file saved at: {received_file}", attachment=True)
         await self.enqueue(item, context, confirmation=f"Downloaded file to {received_file}")
 
     async def enqueue_text(self, text: str, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self.enqueue(WorkItem(text), context)
+
+    def put(self, item: WorkItem) -> None:
+        """Publish a waiting prompt before the worker gets a chance to start it."""
+        bridge = self.bridge
+        waiting = bridge.busy or not bridge.queue.empty()
+        bridge.queue.put_nowait(item)
+        if not waiting:
+            return
+        if (item.manual and not item.attachment and not item.cronjob_id
+                and not item.command and not item.prompt.lstrip().startswith("/")):
+            item.queue_id = secrets.token_hex(12)
+        bridge.workers.publish(
+            bridge, "waiting", str(bridge.queue.qsize()),
+            queue_id=item.queue_id, detail=item.prompt if item.queue_id else "",
+        )
 
     async def enqueue(
         self,
@@ -42,13 +58,13 @@ class PromptQueue:
     ) -> None:
         """Queue work and tell the user when it waits behind another item."""
         was_busy = self.bridge.busy
-        await self.bridge.queue.put(item)
+        self.put(item)
         await self.bridge.replies.send_typing_action()
         if confirmation:
-            await self.bridge.replies.send(context.bot, confirmation)
+            await self.bridge.replies.send(context.bot, confirmation, mirror=False)
         pending = self.bridge.queue.qsize()
         if was_busy and pending:
-            await self.bridge.replies.send(context.bot, f"Queued ({pending} pending).")
+            await self.bridge.replies.send(context.bot, f"Queued ({pending} pending).", mirror=False)
 
     async def enqueue_command(self, command: str, context: ContextTypes.DEFAULT_TYPE) -> None:
         await self.enqueue(WorkItem("", command=command), context)
@@ -81,14 +97,19 @@ class PromptQueue:
 
     def _clear_queue(self) -> int:
         cleared = 0
+        cancelled = []
         while True:
             try:
-                self.bridge.queue.get_nowait()
+                item = self.bridge.queue.get_nowait()
             except asyncio.QueueEmpty:
                 break
             else:
+                if item and item.queue_id:
+                    cancelled.append(item.queue_id)
                 self.bridge.queue.task_done()
                 cleared += 1
+        if cancelled:
+            self.bridge.workers.publish(self.bridge, "waiting", "0", cancelled=cancelled)
         return cleared
 
     async def worker(self) -> None:
@@ -107,6 +128,8 @@ class PromptQueue:
                 await self._process_work_item(item)
             except Exception as e:
                 log.exception("prompt failed")
+                error = "Prompt failed." if self.bridge.workers.app_only else "Prompt failed. Check Telegram for details."
+                self.bridge.workers.publish(self.bridge, "assistant", error)
                 if item.cronjob_id:
                     self.bridge.inbox.mark_status(item.cronjob_id, f"error: {e}")
                 await self.bridge.replies.update_reply(f"Error: {e}", force=True)
@@ -123,17 +146,19 @@ class PromptQueue:
                 self.bridge.queue.task_done()
 
     async def _process_work_item(self, item: WorkItem) -> None:
-        if item.command in EXTENSION_COMMANDS:
+        if item.command in EXTENSION_COMMANDS or (item.command and item.invocation):
             self.bridge.configuration_dialog = True
             try:
-                await self.bridge.pi.prompt_and_wait(f"{item.command} {item.prompt}".rstrip(), timeout=None)
+                await self.bridge.pi.prompt_and_wait(item.invocation or f"{item.command} {item.prompt}".rstrip(), timeout=None)
             finally:
                 self.bridge.configuration_dialog = False
                 await self.bridge.ui.cancel()
         elif item.command == "/new":
             await self.bridge.session.new_session()
+            self.bridge.workers.publish(self.bridge, "sessions", "Neue Session gestartet.")
         elif item.command == "/session":
             await self.bridge.session.switch_to(item.session_no)
+            self.bridge.workers.publish(self.bridge, "sessions", "")
         else:
             await self._do_prompt(item)
 
@@ -148,20 +173,25 @@ class PromptQueue:
         ):
             first = item.prompt.strip().partition("\n")[0]
             self.bridge.titles[self.bridge.active_session_no] = shorten_title(first)
+        if item.attachment:
+            # The file card already contains the caption. Only pi needs the local path.
+            self.bridge.workers.publish(self.bridge, "draft", "")
+        else:
+            self.bridge.workers.publish(self.bridge, "user", item.cronjob_notice or item.prompt, queue_id=item.queue_id)
         prompt = self._build_prompt(item)
 
-        if self.bridge.main_chat_id and self.bridge.app:
+        if self.bridge.delivery_ready:
             if item.cronjob_notice:
                 try:
-                    await self.bridge.replies.send(self.bridge.app.bot, item.cronjob_notice)
+                    await self.bridge.replies.send(self.bridge.bot, item.cronjob_notice, mirror=False)
                 except Exception:
                     log.exception("Failed to send cronjob notice")
-            msg = await self.bridge.replies.send(self.bridge.app.bot, "Thinking…")
-            self.bridge.replies.current_reply = ReplyHandle(self.bridge.main_chat_id, msg.message_id)
+            await self.bridge.replies.begin()
 
         if item.manual and not item.cronjob_id:
             await self._run_manual_prompt(prompt)
             if self.bridge.stop_requested.is_set():
+                self.bridge.workers.publish(self.bridge, "assistant", "Stopped.")
                 return
         else:
             await self.bridge.pi.prompt_and_wait(prompt, streaming_behavior="followUp")
@@ -216,16 +246,24 @@ class PromptQueue:
 
     async def finish_limit_wait(self) -> None:
         self.bridge.retrying_limit = False
-        if self.bridge.app and self.bridge.main_chat_id:
+        if self.bridge.delivery_ready:
             self.bridge.replies.current_reply = ReplyHandle(self.bridge.main_chat_id)
             if not self.bridge.provider_error:
-                await self.bridge.replies.send(self.bridge.app.bot, "Resuming session after limit hit.")
+                await self.bridge.replies.send(self.bridge.bot, "Resuming session after limit hit.")
 
     def _build_prompt(self, item: WorkItem) -> str:
-        prompt = item.prompt
+        prompt = item.invocation or item.prompt
+        # pi expands slash commands only at position zero, also on the first turn.
+        if item.invocation and not prompt.startswith("/skill:"):
+            return prompt
         if item.cronjob_id or self.bridge.inject_behavior_next:
             self.bridge.store.load_behavior()
+            prefix = ""
+            if item.invocation:
+                skill, _, prompt = prompt.partition(" ")
+                prefix = skill + " "
             prompt = f"{self.bridge.behavior_prompt}\n\nUser prompt:\n{prompt}"
+            prompt = prefix + prompt
             if not item.cronjob_id:
                 self.bridge.inject_behavior_next = False
         return prompt

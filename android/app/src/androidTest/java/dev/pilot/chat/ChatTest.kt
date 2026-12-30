@@ -1,0 +1,1127 @@
+package dev.pilot.chat
+
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.job.JobScheduler
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.pdf.PdfDocument
+import android.text.Layout
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationCompat
+import androidx.core.content.FileProvider
+import androidx.core.view.descendants
+import androidx.test.platform.app.InstrumentationRegistry
+import io.noties.markwon.core.spans.StrongEmphasisSpan
+import io.noties.markwon.ext.tables.TableRowSpan
+import kotlinx.coroutines.runBlocking
+import okhttp3.Request
+import okhttp3.WebSocket
+import okio.ByteString
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.*
+import org.junit.Assert.*
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private class Wire : WebSocket {
+    val sent = mutableListOf<JSONObject>()
+    val uploads = mutableListOf<ByteString>()
+    override fun cancel() {}
+    override fun close(code: Int, reason: String?) = true
+    override fun queueSize() = 0L
+    override fun request() = Request.Builder().url("https://example.test/").build()
+    override fun send(text: String) = true
+    override fun send(bytes: ByteString) =
+        if (bytes[0] == 'U'.code.toByte()) uploads.add(bytes) else sent.add(JSONObject(bytes.utf8()))
+}
+
+class ChatTest {
+    @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+    private val context: Context get() = rule.activity
+    private val wire = Wire()
+    private val now = System.currentTimeMillis() / 1000
+    private val instrument get() = InstrumentationRegistry.getInstrumentation()
+    private val manager get() = context.getSystemService(NotificationManager::class.java)
+
+    @Before fun init() {
+        rule.runOnUiThread {
+            ChatAlerts.channels(context)
+            ChatAlerts.read(context)
+            Chat.appAlertsAfter = 0
+            Chat.visible = true
+            Chat.active = 4
+            Chat.sessions = mapOf(3 to "Musik", 4 to "Flugplanung")
+            Chat.commands = listOf(
+                Slash("/new", "", "Neue Session", "", false),
+                Slash("/oai", "", "OpenAI", "", true)
+            )
+            Chat.lines = listOf(
+                Line(1, 3, "user", "Wie wird das Wetter?", now - 130),
+                Line(2, 3, "assistant", "**Zürich** · 17 °C, leicht bewölkt.", now - 118),
+                Line(3, 4, "user", "Kannst du mir den Flugplan schicken?", now - 11),
+                Line(4, 4, "assistant", "Gerne. Hier ist dein **Flugplan** für heute.\n\n- Abflug 10:40 Uhr\n- Ankunft 11:15 Uhr", now - 4),
+                Line(5, 4, "file", "Flugplan.pdf", now, 4500000)
+            )
+            Chat.socket = wire
+            Chat.online = true
+        }
+    }
+
+    @After fun reset() {
+        rule.runOnUiThread {
+            ChatAlerts.read(context)
+            Chat.appAlertsAfter = 0
+            Chat.androidOnly = false
+            Chat.socket = null
+            Chat.disconnected()
+            Chat.lines = emptyList()
+            Chat.input = ""
+            Chat.visible = false
+        }
+    }
+
+    private fun screen() {
+        rule.setContent { MaterialTheme { Conversation {} } }
+    }
+
+    private fun capture(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("captures") != "true") return
+        rule.waitForIdle()
+        val bitmap = instrument.uiAutomation.takeScreenshot()
+        File(context.cacheDir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+    }
+
+    @Test fun pilotFrames() {
+        val sheet = Bitmap.createBitmap(1400, 350, Bitmap.Config.ARGB_8888)
+        val c = Canvas(sheet)
+        repeat(4) { pose ->
+            val pilot = Pilot(context.resources)
+            val frame = Bitmap.createBitmap(350, 350, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(frame)
+            canvas.scale(350f / 1300, 350f / 1300)
+            val samples = mutableSetOf<Int>()
+            val crop = IntArray(85 * 130)
+            repeat(60) { i ->
+                pilot.draw(canvas, pose, 1_000_000_000L + i * 16_666_667L)
+                frame.getPixels(crop, 0, 85, 25, 160, 85, 130)
+                samples += crop.contentHashCode()
+            }
+            assertEquals(60, samples.size)
+            c.drawBitmap(frame, 350f * pose, 0f, null)
+        }
+        File(context.cacheDir, "pilot.png").outputStream().use { sheet.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun tappingAnotherSessionsReplyRequiresConfirmation() {
+        screen()
+        fun tapReply(prefix: String) {
+            val point = rule.runOnIdle {
+                val view = markdownViews().first { it.text.startsWith(prefix) }
+                val xy = IntArray(2)
+                view.getLocationInWindow(xy)
+                androidx.compose.ui.geometry.Offset(xy[0] + 8f, xy[1] + view.lineHeight / 2f)
+            }
+            rule.onRoot().performTouchInput { click(point) }
+        }
+        tapReply("Gerne")
+        rule.onNodeWithText("Session wechseln?").assertDoesNotExist()
+        rule.onNodeWithText("Wie wird das Wetter?").performClick()
+        rule.onNodeWithText("Session wechseln?").assertDoesNotExist()
+        tapReply("Zürich")
+        rule.onNodeWithText("Abbrechen").performClick()
+        rule.runOnIdle { assertFalse(wire.sent.any { it.optString("op") == "message" }) }
+        tapReply("Zürich")
+        rule.onNodeWithText("Wechseln").performClick()
+        rule.runOnIdle {
+            assertEquals("/session 3", wire.sent.single { it.optString("op") == "message" }.getString("text"))
+            assertEquals(4, Chat.active) // Wait for the server to confirm.
+        }
+    }
+
+    @Test fun cronjobsMenuRequestsCurrentJobs() {
+        screen()
+        rule.onNodeWithContentDescription("Menü").performClick()
+        rule.onNodeWithText("Cronjobs").performClick()
+        rule.runOnIdle {
+            assertEquals("cronjobs", wire.sent.last().getString("op"))
+            Chat.cronjobs = JSONObject("""{"cronjobs":[{"name":"Wetter","schedule":"@daily","enabled":false,"prompt":"Wetter prüfen"}]}""")
+        }
+        rule.onNodeWithText("Wetter").assertIsDisplayed()
+        rule.onNodeWithText("Deaktiviert · @daily").assertIsDisplayed()
+        rule.onNodeWithText("Wetter prüfen").assertIsDisplayed()
+        rule.onNodeWithText("Schließen").performClick()
+    }
+
+    @Test fun commandsAndStatus() {
+        screen()
+        rule.onAllNodesWithText("#4").assertCountEquals(3)
+        capture("chat")
+        rule.onNodeWithContentDescription("Befehle öffnen").performClick()
+        rule.onNodeWithText("Befehle & Skills").assertIsDisplayed()
+        rule.onNodeWithText("/oai").performClick()
+        rule.onNodeWithTag("message").assertTextEquals("/oai ")
+        rule.onNodeWithTag("message").performTextInput("Hallo")
+        rule.onNodeWithTag("message").assertTextEquals("/oai Hallo")
+        rule.onNodeWithContentDescription("Senden").performClick()
+        rule.runOnIdle {
+            val prompt = wire.sent.last()
+            assertEquals("/oai Hallo", prompt.getString("text"))
+            Chat.ack(JSONObject().put("request", 99999).put("queued", true))
+            assertTrue(Chat.pending)
+            Chat.ack(JSONObject().put("request", prompt.getLong("request")).put("queued", true))
+            assertTrue(Chat.input.isEmpty())
+            assertFalse(Chat.pending)
+            Chat.lines += Line(0, 4, "draft", "Flugplan wird geprüft …", now, phase = "thinking")
+        }
+        rule.onNodeWithText("Flugplan wird geprüft …").assertIsDisplayed()
+        rule.onNodeWithText("Thinking", substring = true).assertDoesNotExist()
+        rule.onNodeWithText("In der Warteschlange").assertDoesNotExist()
+    }
+
+    @Test fun androidOnlyHidesTelegramCommandsAndDeliveryHints() {
+        val commands = listOf("/toggle", "/adduser", "/users", "/removeuser")
+        rule.runOnUiThread {
+            Chat.commands += commands.map { Slash(it, "", "Telegram", "", false) }
+            Chat.lines = listOf(Line(99, 4, "file", "Archiv.zip", now, Attachments.maxSize + 1))
+            ChatAlerts.delivery(context, JSONObject().put("androidOnly", true))
+            assertEquals(listOf("/new", "/oai"), Chat.availableCommands.map { it.name })
+        }
+        screen()
+        rule.onNodeWithText("Download bis 20 MiB", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Telegram", substring = true).assertDoesNotExist()
+        rule.onNodeWithContentDescription("Menü").performClick()
+        rule.onNodeWithText("Benachrichtigungen").performClick()
+        rule.onNodeWithText("Direktempfang im Hintergrund").assertIsDisplayed()
+        rule.onNodeWithText("/toggle", substring = true).assertDoesNotExist()
+        rule.runOnIdle {
+            ChatAlerts.delivery(context, JSONObject().put("appAlertsAfter", -1))
+            assertFalse(Chat.androidOnly)
+            assertEquals(Chat.commands, Chat.availableCommands)
+        }
+        rule.onNodeWithText("Aktiv: Telegram · Wechsel mit /toggle").assertIsDisplayed()
+    }
+
+    private fun queuedPrompt(id: String, text: String, session: Int = 4) =
+        JSONObject().put("queueId", id).put("session", session).put("role", "user").put("text", text).put("ts", now)
+
+    @Test fun queuedPromptsFollowTheDraftAndStartById() {
+        val text = "Prüfe bitte auch die Windverhältnisse."
+        val first = queuedPrompt("a", text)
+        val second = queuedPrompt("b", text)
+        val waiting = JSONObject().put("session", 4).put("waiting", 1).put("queuedPrompt", first)
+        val draft = Line(0, 4, "draft", "Flugplan wird geprüft …", now, phase = "thinking")
+        rule.runOnUiThread {
+            Chat.append(draft)
+            Chat.input = text
+            Chat.send(text, fromInput = true)
+            assertTrue(Chat.updateQueue(waiting))
+            assertTrue(Chat.updateQueue(waiting))
+            assertTrue(Chat.pending)
+            Chat.ack(JSONObject().put("queued", true).put("request", wire.sent.single().getLong("request")))
+            assertFalse(Chat.pending)
+            assertTrue(Chat.lines.none { it.text == text })
+            assertEquals(draft, Chat.timeline.dropLast(1).last())
+        }
+        screen()
+        val label = "In der Warteschlange"
+        rule.onNodeWithText(label).assertIsDisplayed()
+        rule.onNodeWithText(text).assertIsDisplayed()
+        rule.onNodeWithText(draft.text).assertIsDisplayed()
+        capture("queue")
+
+        val keys = rule.runOnIdle {
+            Chat.input = "Nächster Entwurf"
+            Chat.updateQueue(waiting.put("waiting", 2).put("queuedPrompt", second))
+            Chat.timeline.takeLast(2).map { it.bubble }
+        }
+        assertNotEquals(keys[0], keys[1])
+        rule.onAllNodesWithText(text).assertCountEquals(2)
+        rule.onAllNodesWithText(label).assertCountEquals(2)
+        rule.runOnIdle {
+            Chat.append(draft.copy(id = 6, role = "assistant", text = "Geprüft."))
+            Chat.append(Line(first.put("id", 7)))
+            assertEquals(keys, Chat.timeline.takeLast(2).map { it.bubble })
+            assertEquals(1, Chat.lines.count { it.text == text })
+            assertFalse(Chat.lines.last().snapshot().has("queueId"))
+        }
+        rule.onNodeWithText(label).assertIsDisplayed()
+        rule.onAllNodesWithText(text).assertCountEquals(2)
+        rule.runOnIdle {
+            Chat.append(Line(second.put("id", 8)))
+            assertEquals(keys, Chat.lines.takeLast(2).map { it.bubble })
+            assertEquals("Nächster Entwurf", Chat.input)
+        }
+        rule.onNodeWithText(label).assertDoesNotExist()
+        rule.onAllNodesWithText(text).assertCountEquals(2)
+    }
+
+    @Test fun reconnectReplacesQueuedPromptsAndStopOnlyCancelsListedIds() {
+        val history = JSONArray().put(Line(10, 4, "user", "Schon gesendet", now).snapshot())
+        val draft = JSONArray().put(Line(0, 4, "draft", "Läuft …", now).snapshot())
+        val queue = JSONArray().put(queuedPrompt("a", "Erste")).put(queuedPrompt("b", "Andere Session", 3))
+        val packet = JSONObject().put("history", history).put("drafts", draft).put("queuedPrompts", queue)
+        rule.runOnIdle {
+            assertEquals(1, Chat.restoreHistory(packet).size)
+            val keys = Chat.timeline.takeLast(2).map { it.bubble }
+            assertEquals(2, Chat.lines.size)
+            Chat.disconnected()
+            assertEquals("Schon gesendet", Chat.timeline.single().text)
+            Chat.restoreHistory(JSONObject().put("history", history).put("drafts", draft))
+            Chat.restoreQueue(JSONObject().put("views", JSONArray()).put("queuedPrompts", queue))
+            assertEquals(keys, Chat.timeline.takeLast(2).map { it.bubble })
+            Chat.updateQueue(JSONObject().put("waiting", 0).put("session", 4).put("cancelled", JSONArray().put("a")))
+            assertEquals(listOf("Schon gesendet", "Läuft …", "Andere Session"), Chat.timeline.map { it.text })
+            Chat.restoreHistory(JSONObject().put("history", history))
+            assertEquals("Schon gesendet", Chat.timeline.single().text)
+        }
+    }
+
+    @Test fun sessionPullReversesCancelsAndStartsOnceAtThreshold() {
+        rule.runOnUiThread { Chat.input = "Entwurf" }
+        screen()
+        val list = rule.onNodeWithTag("timeline")
+        val indicator = rule.onNodeWithTag("sessionPull")
+        fun drag(y: Int) = list.performTouchInput { moveBy(Offset(0f, y.dp.toPx()), 100) }
+        fun progress() = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo),
+            useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
+        list.performTouchInput { down(center) }
+        drag(-80)
+        indicator.assertIsDisplayed()
+        val initial = progress()
+        assertTrue(initial > 0f && initial < 1f)
+        capture("session-pull")
+        drag(32)
+        assertTrue(progress() < initial)
+        drag(48)
+        indicator.assertDoesNotExist()
+        list.performTouchInput { up() }
+        list.performTouchInput { down(center) }
+        drag(-72)
+        indicator.assertIsDisplayed()
+        list.performTouchInput { up() }
+        indicator.assertDoesNotExist()
+        rule.runOnIdle { assertTrue(wire.sent.isEmpty()) }
+
+        list.performTouchInput { down(center) }
+        drag(-80)
+        drag(-66)
+        rule.runOnIdle { assertEquals("/new", wire.sent.single().getString("text")) }
+        drag(100)
+        drag(-130)
+        list.performTouchInput { up() }
+        indicator.assertDoesNotExist()
+        rule.runOnIdle {
+            assertEquals(1, wire.sent.size)
+            assertEquals("Entwurf", Chat.input)
+        }
+    }
+
+    @Test fun scrollingToTheEndOfflineAndSearchCannotStartSessions() {
+        rule.runOnUiThread { Chat.lines = List(48) { Line(it + 1L, 4, "user", "Zeile $it", now) } }
+        screen()
+        val list = rule.onNodeWithTag("timeline")
+        list.performScrollToIndex(2)
+        list.performTouchInput { swipeUp() }
+        rule.onNodeWithText("Zeile 47").assertIsDisplayed()
+        rule.runOnIdle { Chat.online = false }
+        list.performTouchInput { swipeUp() }
+        rule.runOnIdle { Chat.online = true }
+        rule.onNodeWithContentDescription("Menü").performClick()
+        rule.onNodeWithText("Im Chat suchen").performClick()
+        list.performTouchInput { swipeUp() }
+        rule.runOnIdle { assertTrue(wire.sent.none { it.optString("text") == "/new" }) }
+    }
+
+    @Test fun returnsToBottomOnSend() {
+        rule.runOnUiThread { Chat.lines = List(48) { Line(it + 1L, 4, "user", "Zeile $it", now) } }
+        screen()
+        rule.onNodeWithText("Zeile 47").assertIsDisplayed()
+        rule.onNodeWithTag("timeline").performTouchInput { swipeDown() }
+        rule.onNodeWithTag("message").performTextInput("Hallo")
+        rule.onNodeWithContentDescription("Senden").performClick()
+        rule.runOnIdle { Chat.lines += Line(49, 4, "user", "Neueste Nachricht", now) }
+        rule.onNodeWithText("Neueste Nachricht").assertIsDisplayed()
+    }
+
+    @Test fun insertionMovesHistoryUpOnceAndKeepsTypingDuringAcknowledgement() {
+        rule.runOnUiThread { Chat.lines = List(25) { Line(it + 1L, 4, "user", "Zeile $it", now) } }
+        screen()
+        val editor = rule.onNodeWithTag("message")
+        val previous = rule.onNodeWithText("Zeile 24")
+        editor.performClick().performTextInput("Gesendet")
+        rule.waitForIdle()
+        rule.onNodeWithContentDescription("Senden").performClick()
+        rule.runOnIdle { assertEquals("", Chat.input) }
+        editor.assertIsFocused().performTextInput("Nächster Entwurf")
+        rule.runOnIdle {
+            val sent = wire.sent.single { it.getString("op") == "message" }
+            Chat.ack(JSONObject().put("request", sent.getLong("request")).put("queued", true))
+        }
+        editor.assertIsFocused().assertTextEquals("Nächster Entwurf")
+        val start = previous.getUnclippedBoundsInRoot().top
+        rule.mainClock.autoAdvance = false
+        try {
+            rule.runOnUiThread {
+                Chat.lines += Line(26, 4, "user", "Gesendet", now)
+                Chat.lines += Line(0, 4, "draft", "Wird geprüft", now, phase = "thinking")
+            }
+            val positions = List(10) {
+                rule.mainClock.advanceTimeBy(32)
+                val old = previous.getBoundsInRoot()
+                val sent = rule.onNodeWithText("Gesendet").getBoundsInRoot()
+                if (sent.bottom > sent.top) assertTrue("$old overlaps $sent", old.bottom <= sent.top)
+                previous.getUnclippedBoundsInRoot().top
+            }
+            val end = positions.last()
+            assertTrue("$start -> $positions", end < start && positions.any { it < start && it > end })
+            assertTrue("$positions", positions.zipWithNext().all { (a, b) -> b <= a })
+            rule.onNodeWithText("Gesendet").assertIsDisplayed()
+            rule.onNodeWithText("Wird geprüft").assertIsDisplayed()
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun failedSendRestoresDraftAndIgnoresUnrelatedReceipts() {
+        rule.runOnIdle {
+            Chat.input = "Behalten"
+            Chat.send(Chat.input, true)
+            val request = wire.sent.single().getLong("request")
+            Chat.ack(JSONObject().put("queued", true))
+            assertTrue(Chat.pending)
+            Chat.ack(JSONObject().put("request", request).put("error", "Ungültig"))
+            assertEquals("Behalten", Chat.input)
+            assertFalse(Chat.pending)
+            Chat.send(Chat.input, true)
+            Chat.input = "Schon weitergetippt"
+            Chat.disconnected()
+            assertEquals("Behalten\nSchon weitergetippt", Chat.input)
+        }
+    }
+
+    @Test fun multilineSendKeepsHistoryInPlaceUntilTheMessageArrives() {
+        val text = "Erste Zeile\nZweite Zeile\nDritte Zeile\nVierte Zeile"
+        rule.runOnUiThread { Chat.lines = List(25) { Line(it + 1L, 4, "user", "Zeile $it", now) } }
+        screen()
+        val previous = rule.onNodeWithText("Zeile 24")
+        val editor = rule.onNodeWithTag("message")
+        editor.performClick().performTextInput(text)
+        rule.waitForIdle()
+        val start = previous.getUnclippedBoundsInRoot().top
+        rule.onNodeWithContentDescription("Senden").performClick()
+        rule.mainClock.advanceTimeBy(500)
+        editor.assertIsFocused()
+        assertEquals(start, previous.getUnclippedBoundsInRoot().top)
+        rule.mainClock.autoAdvance = false
+        try {
+            rule.runOnUiThread {
+                Chat.ack(JSONObject().put("request", wire.sent.single().getLong("request")).put("queued", true))
+            }
+            // The server acknowledges the queue before the worker publishes the message.
+            rule.mainClock.advanceTimeBy(96)
+            assertEquals(start, previous.getUnclippedBoundsInRoot().top)
+            rule.runOnUiThread {
+                Chat.lines += Line(26, 4, "user", text, now)
+                Chat.lines += Line(0, 4, "draft", "Fortschritt", now)
+            }
+            val positions = List(12) {
+                rule.mainClock.advanceTimeBy(32)
+                previous.getUnclippedBoundsInRoot().top
+            }
+            assertTrue("$start -> $positions", positions.all { it <= start } && positions.last() < start)
+            assertTrue("$positions", positions.zipWithNext().all { (a, b) -> b <= a + 1.dp })
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+    }
+
+    @Test fun inlineSuggestionsMatchPrefixesAliasesAndSkills() {
+        rule.runOnUiThread {
+            Chat.commands += listOf(Slash("/sessions", "", "Übersicht", "", false),
+                Slash("/session", "<id>", "Wechseln", "/s", false),
+                Slash("/context", "", "Tokens", "/c", false))
+        }
+        screen()
+        val editor = rule.onNodeWithTag("message")
+        editor.performClick().performTextInput("/S")
+        rule.onNodeWithTag("suggestions").assertIsDisplayed()
+        rule.onNodeWithText("/sessions").assertIsDisplayed()
+        rule.onNodeWithText("/new").assertDoesNotExist()
+        rule.onNodeWithText("/session").performClick()
+        editor.assertTextEquals("/session ").performTextInput("3")
+        editor.assertTextEquals("/session 3")
+        rule.onNodeWithTag("suggestions").assertDoesNotExist()
+        editor.performTextReplacement("Text /o")
+        rule.onNodeWithTag("suggestions").assertDoesNotExist()
+        editor.performTextReplacement("/oa")
+        rule.onNodeWithText("/oai").performClick()
+        editor.assertTextEquals("/oai ")
+        editor.performTextReplacement("/c")
+        rule.onNodeWithText("/context").performClick()
+        rule.runOnIdle {
+            assertEquals("/context", wire.sent.single { it.getString("op") == "message" }.getString("text"))
+            assertEquals("", Chat.input)
+        }
+    }
+
+    @Test fun telegramOnlyAttachmentsUseLocalCopiesWithoutNetworkRequests() {
+        val dir = File(context.cacheDir, "attachments").apply { mkdirs() }
+        val copy = File(dir, "5251").apply { writeText("Gespeichert") }
+        try {
+            rule.runOnUiThread {
+                Chat.lines = listOf(
+                    Line(5251, 4, "file", "Lokal.txt", now, telegramOnly = true),
+                    Line(5252, 4, "file", "Archiv.zip", now, telegramOnly = true),
+                    Line(5253, 4, "userfile", "Foto.png", now, 42000, telegramOnly = true)
+                ).map { Line(it.snapshot()) }
+            }
+            screen()
+            rule.onNodeWithContentDescription("Speichern").assertIsDisplayed()
+            rule.onAllNodesWithText("Nur in Telegram verfügbar").assertCountEquals(2)
+            rule.onNodeWithText("Archiv.zip").performClick()
+            rule.onNodeWithText("Foto.png").performClick()
+            rule.runOnIdle { assertTrue(wire.sent.isEmpty()) }
+        } finally {
+            rule.runOnUiThread { Attachments.available.remove(5251) }
+            copy.delete()
+        }
+    }
+
+    @Test fun uploadedPictureUsesItsReceiptAndRestoresWithoutDownload() {
+        val dir = File(context.cacheDir, "attachments").apply { mkdirs() }
+        val source = File(dir, "Testbild.png")
+        val bitmap = Bitmap.createBitmap(320, 200, Bitmap.Config.ARGB_8888)
+        source.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.attachments", source)
+        val photo = Line(5101, 4, "userfile", source.name, now, source.length(), detail = "Über den Wolken")
+        try {
+            rule.runOnUiThread {
+                Chat.input = photo.detail
+                assertTrue(runBlocking { Attachments.send(context, uri) })
+                val frame = wire.uploads.single()
+                val split = frame.indexOf(ByteString.of(10))
+                assertEquals(photo.detail, JSONObject(frame.substring(1, split).utf8()).getString("caption"))
+                assertArrayEquals(source.readBytes(), frame.substring(split + 1).toByteArray())
+                Chat.ack(JSONObject().put("queued", true).put("file", photo.id))
+                assertArrayEquals(source.readBytes(), Attachments.available.remove(photo.id)!!.readBytes())
+                Chat.lines = listOf(Line(photo.snapshot()))
+            }
+            screen()
+            rule.waitUntil(5000) {
+                rule.onAllNodesWithContentDescription("Vorschau: Testbild.png").fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithText(photo.detail).assertIsDisplayed()
+            rule.onNodeWithContentDescription("Speichern").assertIsDisplayed()
+            assertTrue(wire.sent.none { it.getString("op") == "download" })
+            capture("sent-photo")
+        } finally {
+            source.delete()
+            rule.runOnUiThread { Attachments.available.remove(photo.id)?.delete() }
+            File(dir, photo.id.toString()).delete()
+        }
+    }
+
+    @Test fun rejectedUploadRestoresCaptionAndRemovesPartialCopies() {
+        val dir = File(context.cacheDir, "attachments").apply { mkdirs() }
+        val source = File(dir, "Test.txt").apply { writeText("") }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.attachments", source)
+        try {
+            rule.runOnUiThread {
+                Chat.input = "Mein Anhang"
+                assertFalse(runBlocking { Attachments.send(context, uri) })
+                assertFalse(Chat.pending)
+                assertEquals("Mein Anhang", Chat.input)
+                assertTrue(wire.uploads.isEmpty())
+                source.writeText("Beispiel")
+                assertTrue(runBlocking { Attachments.send(context, uri) })
+                assertTrue(Chat.pending)
+                Chat.ack(JSONObject().put("error", "Datei abgelehnt"))
+                assertEquals("Mein Anhang", Chat.input)
+                assertFalse(Chat.pending)
+                assertTrue(runBlocking { Attachments.send(context, uri) })
+                Chat.disconnected()
+                assertFalse(Chat.pending)
+                assertEquals("Mein Anhang", Chat.input)
+                assertFalse(dir.listFiles().orEmpty().any { it.name.startsWith("send-") })
+            }
+        } finally {
+            source.delete()
+        }
+    }
+
+    @Test fun sentPdfPreviewsItsFirstPageAndUnrenderableFilesKeepTheirCards() {
+        val dir = File(context.cacheDir, "attachments").apply { mkdirs() }
+        val pdf = File(dir, "5102")
+        val invalid = File(dir, "5103")
+        try {
+            val document = PdfDocument()
+            try {
+                val page = document.startPage(PdfDocument.PageInfo.Builder(480, 320, 1).create())
+                page.canvas.drawColor(android.graphics.Color.BLUE)
+                document.finishPage(page)
+                pdf.outputStream().use(document::writeTo)
+            } finally {
+                document.close()
+            }
+            invalid.writeText("Keine PDF-Datei")
+            rule.runOnUiThread {
+                Chat.lines = listOf(Line(5102, 4, "userfile", "Plan.PDF", now, pdf.length(), detail = "Mein Plan"),
+                    Line(5103, 4, "userfile", "Anhang.pdf", now, invalid.length()))
+            }
+            screen()
+            rule.waitUntil(5000) {
+                rule.onAllNodesWithContentDescription("Vorschau: Plan.PDF").fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithText("Mein Plan").assertIsDisplayed()
+            rule.onNodeWithText("Anhang.pdf").assertIsDisplayed()
+            rule.onNodeWithContentDescription("Vorschau: Anhang.pdf").assertDoesNotExist()
+            rule.onAllNodesWithContentDescription("Speichern").assertCountEquals(2)
+            assertTrue(wire.sent.isEmpty())
+        } finally {
+            rule.runOnUiThread {
+                Attachments.available.remove(5102)
+                Attachments.available.remove(5103)
+            }
+            pdf.delete()
+            invalid.delete()
+        }
+    }
+
+    @Test fun cancelledPhotoStaysPausedUntilExplicitDownload() {
+        val photo = Line(5123, 4, "userfile", "Flug.png", now, 45000)
+        rule.runOnUiThread {
+            Chat.visible = false
+            Chat.lines = listOf(photo)
+        }
+        screen()
+        rule.runOnIdle {
+            assertTrue(wire.sent.isEmpty())
+            Chat.visible = true
+        }
+        rule.onNodeWithText(photo.text).performClick()
+        rule.runOnIdle {
+            assertEquals(listOf("download", "cancelDownload"), wire.sent.map { it.getString("op") })
+            Chat.lines = emptyList()
+        }
+        rule.runOnIdle { Chat.lines = listOf(photo) }
+        rule.onNodeWithContentDescription("Herunterladen").assertIsDisplayed()
+        rule.runOnIdle { assertEquals(2, wire.sent.size) }
+        rule.onNodeWithText(photo.text).performClick()
+        rule.runOnIdle { assertEquals("download", wire.sent.last().getString("op")) }
+        rule.onNodeWithContentDescription("Abbrechen").assertIsDisplayed()
+    }
+
+    @Test fun choiceIsShownWithItsQuestionAfterHistoryReload() {
+        val question = Question("abc", 3, "select", "Welches Ziel?", "", listOf("Bern", "Wien"), false)
+        rule.runOnUiThread { Chat.questions = mapOf(3 to question) }
+        screen()
+        rule.onNodeWithText("Wien").performClick()
+        rule.runOnIdle {
+            val answer = wire.sent.single { it.getString("op") == "answer" }
+            assertEquals("2", answer.getString("answer"))
+            assertEquals(3, answer.getInt("session"))
+            Chat.questions = emptyMap()
+            val entry = Line(6, 3, "useranswer", "Wien", now, detail = question.title)
+            Chat.lines += Line(entry.snapshot())
+        }
+        rule.onNodeWithText("Wien").assertIsDisplayed()
+        rule.onNodeWithText(question.title).assertIsDisplayed()
+        rule.onNodeWithText("Bern").assertDoesNotExist()
+        rule.onNodeWithText("Antwort eingeben").assertDoesNotExist()
+    }
+
+    @Test fun wordSearchIsLiteralAndUnderstandsUmlautsAndAccents() {
+        fun matches(query: ChatQuery, text: String) = query.matches(Line(1, 3, "user", text, now))
+        val query = ChatQuery("Öl", words = true)
+        assertTrue(matches(query, "Öl, Salz"))
+        assertTrue(matches(query, "Raps-öl."))
+        assertFalse(matches(query, "Rapsöl"))
+        assertFalse(matches(query, "Öl2"))
+        assertFalse(matches(query, "Öl_x"))
+        assertFalse(matches(query.copy(matchCase = true), "öl"))
+        assertFalse(matches(ChatQuery("Cafe", words = true), "Cafe\u0301"))
+        assertTrue(matches(ChatQuery("a.*[b]"), "hier: a.*[b]"))
+        assertFalse(matches(ChatQuery("a.*[b]"), "ab"))
+        assertTrue(matches(query.copy(words = false), "Rapsöl"))
+        assertFalse(matches(ChatQuery("   "), "    "))
+    }
+
+    @Test fun searchNavigatesAndFiltersWhileNewRepliesArrive() {
+        rule.runOnUiThread {
+            Chat.input = "Entwurf"
+            Chat.lines = listOf(Line(1, 3, "user", "Am Tor warten", now - 60)) +
+                List(25) { Line(it + 2L, 4, "user", "Zwischenzeile $it", now - 12) } +
+                listOf(Line(27, 4, "useranswer", "Nein", now - 3, detail = "Ist das tor offen?"),
+                    Line(28, 4, "userfile", "Bericht.txt", now - 2, 100, detail = "Torte"),
+                    Line(29, 4, "assistant", "Ein **Tor**!", now))
+        }
+        screen()
+        rule.onNodeWithContentDescription("Menü").performClick()
+        rule.onNodeWithText("Im Chat suchen").performClick()
+        val search = rule.onNodeWithTag("search")
+        search.performTextInput("Tor")
+        rule.onNodeWithText("1 von 4").assertIsDisplayed()
+        rule.onNodeWithText("Ganze Wörter").performClick()
+        rule.onNodeWithText("1 von 3").assertIsDisplayed()
+        rule.onNodeWithText("Groß-/Kleinschreibung").performClick()
+        rule.onNodeWithText("1 von 2").assertIsDisplayed()
+        rule.runOnIdle {
+            val text = markdownViews().first { it.text.toString() == "Ein Tor!" }.text as Spanned
+            assertTrue(text.getSpans(4, 7, BackgroundColorSpan::class.java).isNotEmpty())
+            assertTrue(text.getSpans(4, 7, StrongEmphasisSpan::class.java).isNotEmpty())
+        }
+        rule.onNodeWithContentDescription("Älterer Treffer").performClick()
+        rule.onNodeWithText("Am Tor warten").assertIsDisplayed()
+        rule.runOnIdle { Chat.lines += Line(30, 4, "user", "Noch ein Tor", now) }
+        rule.onNodeWithText("3 von 3").assertIsDisplayed()
+        rule.onNodeWithText("Am Tor warten").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Neuerer Treffer").performClick()
+        rule.onNodeWithText("2 von 3").assertIsDisplayed()
+        search.performTextReplacement("Fehlanzeige")
+        rule.onNodeWithText("Keine Treffer").assertIsDisplayed()
+        rule.onNodeWithContentDescription("Suche schließen").performClick()
+        rule.onNodeWithTag("message").assertTextEquals("Entwurf")
+    }
+
+    @Test fun floatingDateUsesVisibleHistoryAndFadesAfterScrolling() {
+        val older = now - 3 * 86400
+        rule.runOnUiThread {
+            Chat.lines = List(50) { Line(it + 1L, 4, "user", "Eintrag $it", if (it < 47) older else now) }
+        }
+        screen()
+        val day = rule.onNodeWithTag("floatingDate")
+        day.assertDoesNotExist()
+        rule.onNodeWithTag("timeline").performTouchInput {
+            swipe(center.copy(y = height * .35f), center.copy(y = height * .70f), 600)
+        }
+        val expected = SimpleDateFormat("d. MMMM yyyy", Locale.GERMAN).format(Date(older * 1000))
+        day.assertIsDisplayed().assertTextEquals(expected)
+        rule.runOnIdle { Chat.lines += Line(51, 4, "user", "Gerade angekommen", now) }
+        rule.onNodeWithText("Gerade angekommen").assertIsNotDisplayed()
+        rule.mainClock.advanceTimeBy(1900)
+        day.assertDoesNotExist()
+        rule.onNodeWithContentDescription("Zum Ende").performClick()
+        rule.onNodeWithText("Gerade angekommen").assertIsDisplayed()
+    }
+
+    @Test fun silentSocketAllowsCatchUp() {
+        rule.runOnIdle {
+            ChatAlerts.lastReceived = 1000L
+            try {
+                assertFalse(ChatAlerts.needsCatchUp(61_000L)) // Chat is visible.
+                Chat.visible = false
+                assertFalse(ChatAlerts.needsCatchUp(2000L))
+                assertTrue(ChatAlerts.needsCatchUp(61_000L)) // Still marked online after sleep.
+                ChatAlerts.lastReceived = 61_100L
+                assertFalse(ChatAlerts.needsCatchUp(61_200L)) // Live traffic resumed during fetch.
+                Chat.online = false
+                assertTrue(ChatAlerts.needsCatchUp(61_200L))
+            } finally {
+                ChatAlerts.lastReceived = 0L
+            }
+        }
+    }
+
+    @Test fun catchUpJobCanBeScheduledAfterConnecting() {
+        val jobs = context.getSystemService(JobScheduler::class.java)
+        ChatAlerts.schedule(context, false)
+        try {
+            ChatAlerts.schedule(context, true)
+            ChatAlerts.schedule(context, true)
+            val job = jobs.allPendingJobs.single { it.service.className == MessageJob::class.java.name }
+            assertTrue(job.isPeriodic && job.isPersisted)
+            assertNotNull(job.requiredNetwork)
+        } finally {
+            ChatAlerts.schedule(context, false)
+        }
+    }
+
+    @Test fun typedMessageCanBeSentOnceAfterReconnecting() {
+        screen()
+        val editor = rule.onNodeWithTag("message")
+        val send = rule.onNodeWithContentDescription("Senden")
+        send.assertIsNotEnabled()
+        editor.performClick().performTextInput("Hallo")
+        send.assertIsEnabled()
+        rule.runOnIdle { Chat.disconnected() }
+        editor.performTextInput(" Pilot")
+        editor.assertTextEquals("Hallo Pilot")
+        rule.onNodeWithContentDescription("Erneut verbinden").assertIsEnabled()
+        rule.runOnIdle {
+            assertTrue(wire.sent.isEmpty())
+            Chat.online = true
+        }
+        send.assertIsDisplayed().assertIsEnabled().performTouchInput { click() }
+        rule.runOnIdle {
+            val prompt = wire.sent.single { it.getString("op") == "message" }
+            assertEquals("Hallo Pilot", prompt.getString("text"))
+            Chat.ack(JSONObject().put("request", prompt.getLong("request")).put("queued", true))
+            assertTrue(Chat.input.isEmpty())
+        }
+        send.assertIsNotEnabled()
+    }
+
+    @Test fun shareAndDownload() {
+        screen()
+        rule.onNodeWithText("Herunterladen", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("Flugplan.pdf").performTouchInput { longClick() }
+        rule.onNodeWithText("Teilen …").assertIsDisplayed()
+        rule.onNodeWithText("Kopieren").performClick()
+        rule.onNodeWithText("Flugplan.pdf").performClick()
+        rule.runOnIdle {
+            assertEquals("download", wire.sent.last().getString("op"))
+            Attachments.chunk(context, "F5,0,4500000\n".toByteArray() + ByteArray(2250000))
+        }
+        rule.onNodeWithContentDescription("Abbrechen").assertIsDisplayed()
+        rule.runOnIdle { assertEquals(2250000L, Attachments.progress[5L]) }
+        rule.onNode(hasProgressBarRangeInfo(androidx.compose.ui.semantics.ProgressBarRangeInfo(.5f, 0f..1f)))
+            .assertIsDisplayed()
+        rule.mainClock.advanceTimeBy(300)
+        capture("progress")
+        rule.onNodeWithText("Flugplan.pdf").performClick()
+        rule.runOnIdle {
+            assertEquals("cancelDownload", wire.sent.last().getString("op"))
+            assertFalse(File(context.cacheDir, "attachments/5.part").exists())
+        }
+    }
+
+    @Test fun startupAlertOnlyOnce() {
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            instrument.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        val history = listOf(Line(10, 4, "startup", "pi.lot started", now))
+        rule.runOnUiThread {
+            Chat.visible = false
+            ChatAlerts.incoming(context, history, -1)
+            ChatAlerts.incoming(context, history, 10)
+            assertTrue(manager.activeNotifications.isEmpty())
+            ChatAlerts.incoming(context, history, 9)
+        }
+        rule.waitUntil(4000) { manager.activeNotifications.size == 1 }
+        val note = manager.activeNotifications.single().notification
+        assertEquals("pi.lot started", note.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("chat", note.channelId)
+        assertEquals(0, note.flags and Notification.FLAG_ONGOING_EVENT)
+    }
+
+    @Test fun continuingChatNotification() {
+        val permission = android.Manifest.permission.POST_NOTIFICATIONS
+        if (android.os.Build.VERSION.SDK_INT >= 33) instrument.uiAutomation.grantRuntimePermission(context.packageName, permission)
+        val first = Line(10, 4, "assistant", "Eins", now)
+        val second = Line(11, 3, "assistant", "Zwei", now + 1)
+        ChatAlerts.incoming(context, listOf(first), 9)
+        assertTrue(manager.activeNotifications.isEmpty())
+        rule.runOnUiThread { Chat.visible = false }
+        ChatAlerts.incoming(context, listOf(first), 9)
+        rule.waitUntil(4000) { manager.activeNotifications.size == 1 }
+        val single = manager.activeNotifications.single().notification
+        assertEquals(R.drawable.message, single.smallIcon.resId)
+        assertNull(single.getLargeIcon())
+        assertNull(NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(single))
+        assertEquals("pi.lot · #4", single.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Eins", single.extras.getString(Notification.EXTRA_TEXT))
+        ChatAlerts.incoming(context, listOf(first, second), 10)
+        rule.waitUntil(4000) { manager.activeNotifications.singleOrNull()?.notification?.number == 2 }
+        val note = manager.activeNotifications.single().notification
+        assertEquals("pi.lot · #3", note.extras.getString(Notification.EXTRA_TITLE))
+        assertEquals("Zwei", note.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("Zwei\n\npi.lot · #4\nEins", note.extras.getString(Notification.EXTRA_BIG_TEXT))
+        rule.runOnUiThread { Chat.visible = true; ChatAlerts.read(context) }
+        rule.waitUntil(4000) { manager.activeNotifications.isEmpty() }
+    }
+
+    @Test fun toggleFiltersLiveAndMissedReplies() {
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            instrument.uiAutomation.grantRuntimePermission(context.packageName, android.Manifest.permission.POST_NOTIFICATIONS)
+        val old = Line(10, 4, "assistant", "Telegram", now)
+        val fresh = Line(12, 4, "assistant", "App", now + 1)
+        rule.runOnUiThread {
+            Chat.visible = false
+            ChatAlerts.delivery(context, JSONObject().put("appAlertsAfter", -1))
+            ChatAlerts.incoming(context, listOf(old), 9)
+            ChatAlerts.post(context, listOf(Line(0, 4, "question", "Frage", now)))
+            assertTrue(manager.activeNotifications.isEmpty())
+            ChatAlerts.delivery(context, JSONObject().put("appAlertsAfter", 11))
+            ChatAlerts.incoming(context, listOf(old, fresh), 9)
+        }
+        rule.waitUntil(4000) {
+            val note = manager.activeNotifications.singleOrNull()?.notification ?: return@waitUntil false
+            note.extras.getString(Notification.EXTRA_BIG_TEXT) == "App"
+        }
+        rule.runOnUiThread { ChatAlerts.delivery(context, JSONObject().put("appAlertsAfter", -1)) }
+        rule.waitUntil(4000) { manager.activeNotifications.isEmpty() }
+        rule.runOnUiThread {
+            ChatAlerts.delivery(context, JSONObject())
+            assertEquals(0L, Chat.appAlertsAfter)
+        }
+    }
+
+    private fun markdownViews() = (rule.activity.window.decorView as ViewGroup)
+        .descendants.filterIsInstance<TextView>().filter { it.text is Spanned }.toList()
+
+    private fun rows(view: TextView): List<TableRowSpan> {
+        val text = view.text as Spanned
+        return text.getSpans(0, text.length, TableRowSpan::class.java).sortedBy { text.getSpanStart(it) }
+    }
+
+    @Test fun standaloneTableAfterStreamingHasVisibleAlignedCellsAndCopiesMarkdown() {
+        val table = """
+            | Flugplatz | Anflug | Abflug |
+            |:----------|-------:|-------:|
+            | Test Ost | 120 m | 4 km |
+            | Bergstadt West | 250 m | 2 km |
+            | Hafen Nord | 330 m | 3 km |
+            | Wiese Mitte | 440 m | 5 km |
+            | **Gesamt** | **1.140 m** | **14 km** |
+        """.trimIndent()
+        val draft = Line(0, 4, "draft", table.take(100), now, phase = "writing")
+        rule.runOnUiThread { Chat.lines = listOf(draft) }
+        screen()
+        rule.runOnIdle { Chat.lines = listOf(draft.copy(id = 9, role = "assistant", text = table)) }
+        rule.waitUntil(5000) {
+            rule.runOnUiThread { markdownViews().any { rows(it).size == 6 && rows(it).last().cellWidth() > 0 } }
+        }
+        capture("table")
+        rule.runOnIdle {
+            val view = markdownViews().single { rows(it).size == 6 }
+            val cells = rows(view)
+            assertTrue(view.width > 200 * context.resources.displayMetrics.density)
+            val last = cells.last()
+            assertEquals("Gesamt", last.findLayoutForHorizontalOffset(1)!!.text.toString())
+            val value = last.findLayoutForHorizontalOffset(last.cellWidth() + 1)!!
+            assertEquals("1.140 m", value.text.toString())
+            assertEquals(Layout.Alignment.ALIGN_OPPOSITE, value.alignment)
+            assertTrue(view.performLongClick())
+        }
+        rule.onNodeWithText("Teilen …").assertIsDisplayed()
+        rule.onNodeWithText("Kopieren").performClick()
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        assertEquals(table, clipboard.primaryClip!!.getItemAt(0).text.toString())
+    }
+
+    @Test fun wideTableScrollsIndependentlyOfProseAndFencedCode() {
+        val table = "A | B | C | D | E | F\n---|---|---|---|---|---:\nTest \\| Ost | <b>2</b> | A<br>B | 4 | 5 | 6"
+        val renderer = markdownRenderer(context)
+        rule.setContent {
+            Box(Modifier.width(280.dp)) {
+                MarkdownText("**Plan**\n\n$table\n\n<i>Ende</i>\n\n```md\n$table\n```", renderer, Color.Black, 16.sp, false)
+            }
+        }
+        rule.waitUntil(5000) {
+            rule.runOnUiThread { markdownViews().any { rows(it).lastOrNull()?.let { row -> row.cellWidth() > 0 } == true } }
+        }
+        fun x(view: TextView) = IntArray(2).also { view.getLocationOnScreen(it) }[0]
+        val (grid, prose) = rule.runOnIdle {
+            val views = markdownViews()
+            val grid = views.single { rows(it).isNotEmpty() }
+            assertTrue(grid.width > 280 * context.resources.displayMetrics.density)
+            val row = rows(grid).last()
+            fun cell(i: Int) = row.findLayoutForHorizontalOffset(i * row.cellWidth() + 1)!!.text as Spanned
+            assertEquals("Test | Ost", cell(0).toString())
+            assertEquals("2", cell(1).toString())
+            assertEquals(1, cell(1).getSpans(0, 1, StrongEmphasisSpan::class.java).size)
+            assertEquals("A\nB", cell(2).toString())
+            assertTrue(views.any { it.text.startsWith("Ende") && it.text.contains("A | B | C") })
+            grid to views.single { it.text.toString() == "Plan" }
+        }
+        val before = rule.runOnIdle { x(grid) to x(prose) }
+        rule.onNode(hasScrollAction()).performTouchInput { swipeLeft() }
+        rule.runOnIdle {
+            assertTrue(x(grid) < before.first)
+            assertEquals(before.second, x(prose))
+        }
+    }
+
+    @Test fun searchRevealsAndMarksCellsInWideTables() {
+        val table = "A | B | C | D | E | F\n---|---|---|---|---|---:\nBern | 2 | 3 | 4 | 5 | **Umsteigen**"
+        rule.runOnUiThread { Chat.lines = listOf(Line(1, 4, "assistant", table, now)) }
+        screen()
+        rule.onNodeWithContentDescription("Menü").performClick()
+        rule.onNodeWithText("Im Chat suchen").performClick()
+        val search = rule.onNodeWithTag("search")
+        search.performTextInput("umsteigen")
+        rule.onNodeWithText("1 von 1").assertIsDisplayed()
+        fun checkCell(column: Int, label: String) {
+            rule.waitUntil(5000) {
+                rule.runOnUiThread {
+                    val view = markdownViews().firstOrNull { rows(it).size == 2 } ?: return@runOnUiThread false
+                    val row = rows(view).last()
+                    val w = row.cellWidth()
+                    if (w <= 0) return@runOnUiThread false
+                    val text = row.findLayoutForHorizontalOffset(column * w + 1)?.text as? Spanned
+                        ?: return@runOnUiThread false
+                    val x = IntArray(2).also { view.getLocationOnScreen(it) }[0] + column * w
+                    text.toString() == label && text.getSpans(0, text.length, BackgroundColorSpan::class.java).isNotEmpty()
+                        && x >= 0 && x + w <= rule.activity.window.decorView.width
+                }
+            }
+        }
+        checkCell(5, "Umsteigen")
+        rule.onNodeWithText("Groß-/Kleinschreibung").performClick()
+        rule.onNodeWithText("Keine Treffer").assertIsDisplayed()
+        search.performTextReplacement("Bern")
+        checkCell(0, "Bern")
+    }
+
+    @Test fun searchShowsMatchingLineInTallRepliesAndTables() {
+        val text = (1..80).joinToString("\n\n") { if (it == 6) "**Zielort**" else "Zeile $it" }
+        val table = "Flug | Tor\n---|---\n" + (1..50).joinToString("\n") {
+            when (it) {
+                7 -> "Genf | **Ankunft**"
+                44 -> "Davos | **Abflug**"
+                else -> "Bern mit Zwischenlandung | $it"
+            }
+        }
+        rule.runOnUiThread {
+            Chat.lines = listOf(Line(1, 4, "assistant", text, now), Line(2, 4, "assistant", table, now)) +
+                List(22) { Line(it + 3L, 4, "user", "Weitere Nachricht $it", now) }
+        }
+        screen()
+        rule.onNodeWithContentDescription("Menü").performClick()
+        rule.onNodeWithText("Im Chat suchen").performClick()
+        val search = rule.onNodeWithTag("search")
+        fun checkMatch(query: String, line: (TextView) -> Int?) {
+            search.performTextReplacement(query)
+            rule.onNodeWithText("1 von 1").assertIsDisplayed()
+            rule.waitForIdle()
+            capture("tall-$query")
+            rule.runOnIdle {
+                val views = markdownViews()
+                val y = views.firstNotNullOfOrNull { view ->
+                    line(view)?.let {
+                        val top = IntArray(2).also { pos -> view.getLocationOnScreen(pos) }[1]
+                        top + (view.layout.getLineTop(it) + view.layout.getLineBottom(it)) / 2
+                    }
+                } ?: error("Missing $query, visible blocks: ${views.map { it.text.take(20) to rows(it).size }}")
+                val height = rule.activity.window.decorView.height
+                assertTrue("$query at $y of $height", y in (height / 5)..(height * 4 / 5))
+            }
+        }
+        checkMatch("Zielort") { view ->
+            view.text.indexOf("Zielort").takeIf { it >= 0 }?.let { view.layout.getLineForOffset(it) }
+        }
+        checkMatch("Ankunft") { view -> if (rows(view).size == 51) 7 else null }
+        checkMatch("Abflug") { view -> if (rows(view).size == 51) 44 else null }
+    }
+
+    @Test fun sandboxRendersLocalHtml() {
+        lateinit var page: android.webkit.WebView
+        rule.runOnUiThread {
+            val html = """<style>body{background:#ff8100}</style>
+                <script>
+                  try { top.document.body; } catch(e) { document.body.style.background='#14cc77'; }
+                </script>"""
+            page = sandbox(context, "<body>$html</body>")
+            rule.activity.setContentView(page)
+            assertFalse(page.settings.allowFileAccess)
+            assertFalse(page.settings.allowContentAccess)
+            assertFalse(page.settings.domStorageEnabled)
+            assertTrue(page.settings.blockNetworkLoads)
+        }
+        rule.waitUntil(8000) {
+            val capture = instrument.uiAutomation.takeScreenshot()
+            val rgb = capture.getPixel(capture.width / 2, capture.height / 2)
+            capture.recycle()
+            rgb == 0xff14cc77.toInt()
+        }
+        rule.runOnUiThread {
+            rule.activity.setContentView(android.view.View(context))
+            page.destroy()
+        }
+    }
+
+    @Test fun windowsFollowSession() {
+        screen()
+        val row = JSONObject().put("id", "a").put("format", "html").put("title", "Höhenmesser")
+            .put("content", "<button onclick='this.innerText=123'>Test</button>")
+        val packet = JSONObject().put("viewSession", 4).put("views", JSONArray().put(row))
+        rule.runOnIdle { Panels.update(packet) }
+        rule.onNodeWithText("Höhenmesser").assertIsDisplayed()
+        fun page(container: android.view.View): android.webkit.WebView? {
+            if (container is android.webkit.WebView) return container
+            if (container is android.view.ViewGroup) for (i in 0 until container.childCount) {
+                page(container.getChildAt(i))?.let { return it }
+            }
+            return null
+        }
+        val first = rule.runOnIdle { requireNotNull(page(rule.activity.window.decorView)) }
+        rule.onNodeWithText("Höhenmesser").performTouchInput { swipeUp() }
+        rule.runOnIdle { Chat.select(3); Panels.update(packet) }
+        rule.onNodeWithText("Höhenmesser").assertDoesNotExist()
+        rule.runOnIdle { assertNull(page(rule.activity.window.decorView)) }
+        rule.runOnIdle { Chat.select(4); Panels.update(packet) }
+        rule.runOnIdle { assertSame(first, page(rule.activity.window.decorView)) }
+        rule.onNodeWithContentDescription("Minimieren").performClick()
+        rule.onNodeWithText("Ansichten", substring = true).performClick()
+        rule.runOnIdle { assertSame(first, page(rule.activity.window.decorView)) }
+        rule.onNodeWithContentDescription("Ansicht schließen").performClick()
+        rule.runOnIdle { assertEquals("closeView", wire.sent.last().getString("op")) }
+    }
+
+    @Test fun requestAndBrowserControlsFollowTheSession() {
+        screen()
+        val row = JSONObject().put("id", "browser1").put("origin", "https://example.test")
+            .put("name", "Flugplan").put("login", false).put("verification", true)
+            .put("mine", false).put("busy", false)
+        rule.runOnIdle { Live.update(JSONArray().put(row)) }
+        rule.onNodeWithText("Öffnen").performClick()
+        rule.runOnIdle {
+            assertTrue(Live.expanded)
+            assertEquals("take", wire.sent.last().getString("op"))
+            Chat.select(3)
+            assertTrue(Live.windows.isEmpty())
+            assertFalse(Live.expanded)
+            assertNull(Live.frame)
+            Chat.select(4)
+            Live.update(JSONArray().put(row))
+        }
+        rule.onNodeWithContentDescription("Tab schließen").performClick()
+        rule.onNode(isToggleable()).performClick()
+        rule.onNodeWithText("Schließen").performClick()
+        rule.runOnIdle { assertEquals("close-session", wire.sent.last().getString("op")) }
+    }
+
+    @Test fun rememberLoginRequiresExplicitChoice() {
+        screen()
+        val w = WindowInfo("browser1", "Demo", "https://example.test", true, false, false, false, emptyList())
+        rule.runOnIdle { Live.windows = listOf(w) }
+        rule.onNodeWithText("Öffnen").performClick()
+        rule.onNode(isToggleable()).assertIsOff()
+        rule.onNodeWithText("Im pi.lot-Tresor merken").performClick()
+        rule.onNode(isToggleable()).assertIsOn()
+        rule.onNodeWithText("E-Mail oder Benutzername").performTextInput("test@example.test")
+        rule.onNodeWithText("Passwort").performTextInput("test-only")
+        rule.onNodeWithText("Ausfüllen").performClick()
+        rule.runOnIdle {
+            val sent = wire.sent.last()
+            assertEquals("login", sent.getString("op"))
+            assertEquals(w.id, sent.getString("id"))
+            assertEquals(w.origin, sent.getString("origin"))
+            assertTrue(sent.getBoolean("remember"))
+            assertTrue(Chat.lines.none { "test-only" in it.text })
+            assertTrue(Chat.input.isEmpty())
+        }
+    }
+}

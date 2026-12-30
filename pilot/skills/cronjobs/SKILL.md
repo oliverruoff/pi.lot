@@ -83,6 +83,6 @@ python scripts/cron_cli.py run <id>
 
 ## Behavior
 
-When a cronjob runs, pi.lot creates a new pi session, submits the stored prompt with the normal behavior prompt, and sends all output to Telegram. Cron-created sessions appear in `/sessions` but do not become the active Telegram session unless the user switches to them manually.
+When a cronjob runs, pi.lot creates a new pi session, submits the stored prompt with the normal behavior prompt, and sends output to the active chat channel. Cron-created sessions appear in `/sessions` and stay in the background until the user switches to them.
 
 After using the CLI, explain the result concisely. Include the cronjob id for created or modified jobs.

@@ -1,0 +1,10 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <!-- Aviator cap, goggles and the curved legs of pi. -->
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd"
+        android:pathData="M3,9 Q4,1 12,1 Q20,1 21,9 L19,9 Q18,11 15.5,11 Q13,11 12,8.5 Q11,11 8.5,11 Q6,11 5,9 Z
+            M6.5,7.5 a2,1.8 0,1 0,4 0 a2,1.8 0,1 0,-4 0
+            M13.5,7.5 a2,1.8 0,1 0,4 0 a2,1.8 0,1 0,-4 0"/>
+    <path android:fillColor="#FFFFFFFF"
+        android:pathData="M1,15 Q1,11 5,11.5 Q8.5,13.4 12,11.5 Q15.5,13.4 19,11.5 L23,11.5 L22,15 H17 V18 Q17,21 21,19 L21,21.5 Q13,25.5 13,18 V15 H10 Q10,20 7,23 L3,22 Q6,19 6,15 Z"/>
+</vector>

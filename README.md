@@ -5,12 +5,14 @@
 <h1 align="center">pi.lot</h1>
 
 <p align="center">
-  Your personal AI assistant inside Telegram.
+  Your personal AI assistant on Telegram and Android.
 </p>
 
 ---
 
-**pi.lot** connects the powerful [pi Coding Agent](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) to Telegram. Instead of working in a terminal, you simply chat with your bot — from anywhere, on any device. pi remains the same intelligent AI that writes code, researches, manages files, and handles complex tasks.
+**pi.lot** connects the [pi Coding Agent](https://github.com/earendil-works/pi/tree/main/packages/coding-agent) to Telegram, the [native Android app](android/README.md), or both. You can chat with pi to write code, research topics and manage files.
+
+Telegram is the default. Android can run independently or share the same sessions and queues with Telegram. In the [Android chat](android/README.md#chat-and-commands), type `/` for command suggestions or use **⋮ → Im Chat suchen** to search recent messages, file captions and answers to agent questions.
 
 ## Contents
 
@@ -29,8 +31,8 @@
 
 ## What does pi.lot do?
 
-- **Chat with pi** — Ask questions, have code written, analyze files, or research topics. All via Telegram.
-- **Send & receive files** — Send files to the bot (e.g. logs, images, documents) for pi to analyze. Ask "send me the log file back" — pi can return local files via Telegram.
+- **Chat with pi** — Ask questions, have code written, analyze files, or research topics.
+- **Send & receive files** — Send files (e.g. logs, images, documents) for pi to analyze. Ask "send me the log file back" to receive local files.
 - **Sessions** — pi remembers the context of your conversation. You can switch between different projects or start fresh anytime.
 - **Automation** — Create reminders or recurring tasks, e.g. "Every morning at 8 AM, summarize my emails".
 - **Skills extend pi** — Add extra capabilities like YouTube summaries, web search, Gmail access, or smart-home control.
@@ -41,11 +43,11 @@
 
 The runtime has one intentionally simple path:
 
-1. Telegram sends an update to `PilotApp` in `pilot/app.py`.
+1. A Telegram update or a paired Android client sends a message to pi.lot.
 2. The bridge routes messages and commands to the selected session.
 3. Each live session has its own sequential queue and pi process via `pilot/pi_rpc.py`.
-4. Streaming pi events update the temporary "Thinking…" Telegram message.
-5. The completed answer is formatted by `pilot/telegram_format.py` and sent as a final message.
+4. Streaming pi events update a temporary message.
+5. The completed answer replaces the progress message in the active chat.
 
 The small modules around that flow each have one job:
 
@@ -86,7 +88,9 @@ with the bridge through pi or the small file inboxes under `/workspace/data`.
 
 ## Quick Start
 
-> **Prerequisite:** You need a [Telegram bot token](https://core.telegram.org/bots/tutorial#obtain-your-bot-token). Message [@BotFather](https://t.me/botfather) in Telegram to create one.
+For **Android without Telegram**, set `PILOT_ANDROID_ONLY=1` in `.env` and follow the [Android setup and local pairing guide](android/README.md#connect-over-tailscale). No Telegram token or IDs are required.
+
+The steps below use **Telegram**. Get a [bot token](https://core.telegram.org/bots/tutorial#obtain-your-bot-token) from [@BotFather](https://t.me/botfather). For both clients, also set `PILOT_COMPANION=1` and follow the Android guide.
 
 ### Option 1: Using `deploy.sh` (recommended)
 
@@ -97,7 +101,7 @@ cd pi.lot
 
 # 2. Edit environment variables
 cp .env.example .env
-# Open .env in an editor and fill in at least TELEGRAM_BOT_TOKEN
+# Uncomment TELEGRAM_BOT_TOKEN in .env and enter your token
 
 # 3. Start
 ./deploy.sh
@@ -112,7 +116,7 @@ The script builds the Docker image, starts the container, and makes sure your da
 git clone https://github.com/oliverruoff/pi.lot.git
 cd pi.lot
 cp .env.example .env
-# Fill in TELEGRAM_BOT_TOKEN and API keys
+# Uncomment TELEGRAM_BOT_TOKEN and enter your token
 
 # 2. Build and start
 docker build -t pi-lot .
@@ -149,11 +153,13 @@ default, then read again for every new session. You can edit it directly or use
 
 All settings are configured via environment variables — either in the `.env` file or passed directly at Docker startup.
 
-### Required (nothing works without these)
+### Chat mode
 
 | Variable | Description |
 |----------|-------------|
-| `TELEGRAM_BOT_TOKEN` | Your bot token from @BotFather |
+| `TELEGRAM_BOT_TOKEN` | Required for Telegram, including when using both clients |
+| `PILOT_COMPANION=1` | Add Android alongside Telegram |
+| `PILOT_ANDROID_ONLY=1` | Enable Android on its own. This requires the companion image and disables Telegram. |
 
 ### Model & AI Provider (at least one required)
 
@@ -178,7 +184,7 @@ Skills are extensions that give pi additional capabilities. The following skills
 | Skill | What it does | Required Settings |
 |-------|-------------|-------------------|
 | **memory** | Saves memories and information for you in `/workspace/memory` | None |
-| **youtube-summarizer** | Summarizes YouTube videos (if captions are available) | None |
+| **youtube-summarizer** | Summarizes YouTube videos from captions or local Whisper transcription and can create offline HTML comics | None. Whisper downloads its model on first use. |
 | **brave-search** | Searches the web and news | `BRAVE_SEARCH_API_KEY` |
 | **gmail-access** | Reads and searches your Gmail emails | `GMAIL_EMAIL`, `GMAIL_APP_PASSWORD` |
 | **home-assistant** | Controls your smart home (devices, automations) | `HOME_ASSISTANT_TOKEN` (optional `HOME_ASSISTANT_URL`) |
@@ -235,6 +241,13 @@ pi.lot understands a few direct commands. Just type them in the chat:
 | `/adduser <name>` | Creates a single-use recipient invitation, valid for 24 hours |
 | `/users` | Lists contacts and pending invitations |
 | `/removeuser <name>` | Removes a contact or revokes an invitation |
+
+When both clients are enabled, the owner can send `/toggle` in either chat
+to [switch delivery](android/README.md#notifications). `/toggle app`
+keeps new prompts, progress, replies and files out of Telegram. `/toggle telegram`
+restores Telegram delivery and silences Android chat alerts. `/toggle status`
+shows the current choice. The setting persists across restarts. Telegram is
+the default and `/unpair` restores it.
 
 To send messages to someone else, use `/adduser Anna` and share the returned
 link with Anna. Once she opens it and presses **Start**, you can ask pi:

@@ -1,9 +1,4 @@
-"""Telegram bridge application.
-
-This module contains the orchestration code that connects Telegram, the pi RPC
-process, and the small file-based inboxes used by bundled skills.  The package
-entry point lives in ``pilot.__main__`` so this file can focus on the app itself.
-"""
+"""Connect the configured chat transports and skill inboxes to pi RPC."""
 
 from __future__ import annotations
 
@@ -15,9 +10,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from telegram import (
-    Update,
-)
+from telegram import Bot, Update
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -94,50 +87,77 @@ class PilotApp:
         # All mutable files live below the configured persistent data folder.
         data_dir = Path(cfg.data_dir)
         self.auth_file = data_dir / "auth.json"
-        self.contacts = Contacts(data_dir / "contacts.json")
+        self.contacts = None if cfg.android_only else Contacts(data_dir / "contacts.json")
         self.prompt_inbox_dir = data_dir / "prompt_inbox"
         self.telegram_file_outbox_dir = data_dir / "telegram_file_outbox"
         self.files_received_dir = data_dir / "files_received"
 
+    @property
+    def bot(self) -> Bot | None:
+        return self.app.bot if self.app else None
+
+    @property
+    def delivery_ready(self) -> bool:
+        if self.app is not None:
+            return self.main_chat_id is not None
+        return self.workers.app_only
+
     async def run(self) -> None:
-        """Start pi, Telegram polling, and the two file inbox watchers."""
-        self.store.load_auth()
+        if self.cfg.android_only:
+            os.environ["PILOT_ANDROID_ONLY"] = "1"  # Pass the resolved mode to pi extensions.
+        else:
+            self.store.load_auth()
+            os.environ["PILOT_TELEGRAM_CONTACTS"] = str(self.contacts.path)
         self.session.load()
         os.environ["PILOT_TELEGRAM_FILE_OUTBOX"] = str(self.telegram_file_outbox_dir)
-        os.environ["PILOT_TELEGRAM_CONTACTS"] = str(self.contacts.path)
 
         await self.pi.start()
         await self.session.remember_current()
 
-        # Process Telegram updates concurrently so one stuck command handler
-        # cannot make /stop (or any later message) unreachable.
-        self.app = ApplicationBuilder().token(self.cfg.telegram_bot_token).concurrent_updates(True).build()
-        self.app.add_handler(MessageHandler(filters.ALL, self.on_update))
-        self.app.add_handler(CallbackQueryHandler(self.on_callback_query))
+        if not self.cfg.android_only:
+            # Keep /stop reachable while another command is running.
+            self.app = ApplicationBuilder().token(self.cfg.telegram_bot_token).concurrent_updates(True).build()
+            self.app.add_handler(MessageHandler(filters.ALL, self.on_update))
+            self.app.add_handler(CallbackQueryHandler(self.on_callback_query))
+            await self.app.initialize()
+            await self.app.start()
 
+        if self.cfg.android_only or os.getenv("PILOT_COMPANION") == "1":
+            try:
+                from companion import start
+
+                await start(self)
+            except Exception:
+                if self.cfg.android_only:
+                    raise
+                log.exception("Optional companion unavailable; continuing with Telegram")
+
+        # Restore the delivery channel before any queued job or file can be sent.
         self.workers.run(self)
         asyncio.create_task(self.inbox.prompt_inbox_watcher())
         asyncio.create_task(self.outbox.telegram_file_outbox_watcher())
         asyncio.create_task(self.session.session_timeout_watcher())
         asyncio.create_task(watch_restore_requests(self))
 
-        await self.app.initialize()
-        await self.app.start()
-        # Register the "/" suggestion menu. Failures must not block startup.
-        try:
-            await self.app.bot.set_my_commands(MENU_COMMANDS)
-        except Exception:
-            log.exception("failed to register Telegram command suggestions")
-        await self.app.updater.start_polling()  # type: ignore[union-attr]
+        if self.app:
+            try:
+                await self.app.bot.set_my_commands(MENU_COMMANDS + self.workers.extra_commands)
+            except Exception:
+                log.exception("failed to register Telegram command suggestions")
+            await self.app.updater.start_polling()  # type: ignore[union-attr]
 
-        if self.main_chat_id is not None:
+        await self._announce_start()
+        log.info("pi.lot started; Telegram polling %s", "enabled" if self.app else "disabled")
+        await asyncio.Event().wait()
+
+    async def _announce_start(self) -> None:
+        if self.workers.app_only:
+            self.workers.publish(self, "startup", "pi.lot started")
+        elif self.main_chat_id is not None:
             await self.app.bot.send_message(
                 self.main_chat_id,
                 self.session.message("pi.lot started.", self.active_session_no),
             )
-
-        log.info("pi.lot started; waiting for first Telegram user")
-        await asyncio.Event().wait()
 
     async def on_update(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         # A prompt sent immediately after /async belongs to the new worker.
@@ -297,6 +317,8 @@ class PilotApp:
 
         tg_file = await context.bot.get_file(attachment.file_id)
         await tg_file.download_to_drive(custom_path=str(dest))
+        self.workers.share_file(self, attachment.file_id, safe, outgoing=True,
+                                size=getattr(attachment, "file_size", None), caption=msg.caption or "")
         return str(dest)
 
 

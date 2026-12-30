@@ -67,3 +67,16 @@ test('invalid requests never create deliveries', async () => {
   await assert.rejects(run('send_telegram_message', { recipient: 'Oli', path: 'file.txt', text: 'a'.repeat(1025) }), /1024/);
   await assert.rejects(readdir(outbox), { code: 'ENOENT' });
 });
+
+test('Android-only exposes local file delivery without Telegram tools', async () => {
+  process.env.PILOT_ANDROID_ONLY = '1';
+  try {
+    const { extensions, errors } = await discoverAndLoadExtensions(
+      [resolve('pilot/pi_extensions')], cwd, join(cwd, 'app-agent'),
+    );
+    assert.deepEqual(errors, []);
+    assert.deepEqual(extensions.flatMap(ext => [...ext.tools.keys()]).sort(), ['ask_user', 'send_app_file']);
+  } finally {
+    delete process.env.PILOT_ANDROID_ONLY;
+  }
+});
