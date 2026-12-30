@@ -5,13 +5,26 @@ bot token or chat ID is needed.
 
 ## Install the app
 
-Install `app-preview.apk` on Android 9 or later. To build it yourself, use
-JDK 17 and Android SDK 35 with `ANDROID_HOME` set. From `android/` run
+Choose the **0.4.1** download for your phone (Android 9 or later).
+
+| Your installation | Download |
+|---|---|
+| New install or upgrading from 0.3.9 | [Download pi.lot 0.4.1](https://github.com/oliverruoff/pi.lot/raw/refs/heads/main/android/dist/pi.lot-0.4.1.apk) |
+| Upgrading from the 0.4.0 preview | [Download the 0.4.0-compatible update](https://github.com/oliverruoff/pi.lot/raw/refs/heads/main/android/dist/pi.lot-0.4.1-from-0.4.0.apk) |
+
+Open the APK and tap **Install** or **Update**. Both files contain the same
+app. The 0.4.0 preview used a different signing key, so Android requires
+the matching update. **Keep the existing app installed** to preserve your
+pairing and local history. If Android reports a signature conflict, check
+which APK you downloaded. [SHA-256 checksums](dist/SHA256SUMS)
+
+### Build it yourself
+
+Use JDK 17 and Android SDK 35 with `ANDROID_HOME` set. From `android/` run
 `./gradlew assemblePreview` (`.\gradlew.bat assemblePreview` on Windows).
-The APK is in `app/build/outputs/apk/preview/`. This minified, non-debuggable
-preview uses the local debug signing key. Keep it for updates and use a
-release key for distribution. Install over the previous version to retain
-the device pairing and local history.
+The APK is in `app/build/outputs/apk/preview/app-preview.apk`. This minified,
+non-debuggable preview uses your local debug signing key. Keep that key
+for updates to your own builds.
 
 ## Connect over Tailscale
 

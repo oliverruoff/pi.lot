@@ -90,7 +90,7 @@ with the bridge through pi or the small file inboxes under `/workspace/data`.
 ## Quick Start
 
 Install Git and start Docker on the computer that will run pi.lot. For Android,
-install the [app](android/README.md#install-the-app) and sign the phone and
+[download the Android APK](android/README.md#install-the-app) and sign the phone and
 server into the same Tailscale network, or use your own HTTPS proxy.
 
 ```bash
