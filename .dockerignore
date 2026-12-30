@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!entrypoint.sh
+!pilot/
+!companion/
+**/__pycache__/
+**/*.pyc

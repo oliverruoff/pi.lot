@@ -1,6 +1,7 @@
 """The Android transport can run without any Telegram credentials or client."""
 import asyncio
 import json
+import os
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -17,12 +18,11 @@ companion = pytest.importorskip("companion")
 def android(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "load_dotenv", lambda: None)
     monkeypatch.setattr(config, "DEFAULT_BEHAVIOR_PATH", str(tmp_path / "BEHAVIOR.md"))
-    for name in ("TELEGRAM_BOT_TOKEN", "BOT_TOKEN", "PILOT_COMPANION"):
+    for name in ("TELEGRAM_BOT_TOKEN", "BOT_TOKEN", "PILOT_COMPANION", "PILOT_ANDROID_ONLY", "PILOT_MODE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("PILOT_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("PILOT_WORKDIR", str(tmp_path))
     monkeypatch.setenv("PI_CODING_AGENT_SESSION_DIR", str(tmp_path / "pi-sessions"))
-    monkeypatch.setenv("PILOT_ANDROID_ONLY", "1")
     (tmp_path / "contacts.json").write_text("unreadable Telegram state")
     app = PilotApp(config.load_config())
     app.pi = AsyncMock(proc=None)
@@ -41,17 +41,53 @@ def chat(android):
 
 
 @pytest.mark.asyncio
-async def test_token_optional_only_for_standalone_and_companion_required(android, monkeypatch):
+async def test_no_token_starts_android_and_requires_companion(android, monkeypatch):
     assert not android.cfg.telegram_bot_token and android.main_chat_id is None
     monkeypatch.setenv("PILOT_TELEGRAM_FILE_OUTBOX", "")
+    monkeypatch.setenv("PILOT_ANDROID_ONLY", "")
     monkeypatch.setattr("pilot.app.ApplicationBuilder", Mock(side_effect=AssertionError))
     monkeypatch.setattr(companion, "start", AsyncMock(side_effect=OSError("cannot bind")))
     with pytest.raises(OSError, match="cannot bind"):
         await android.run()
     assert android.app is None and not android.delivery_ready
-    monkeypatch.delenv("PILOT_ANDROID_ONLY")
-    with pytest.raises(RuntimeError, match="TELEGRAM_BOT_TOKEN"):
-        config.load_config()
+    assert os.environ["PILOT_ANDROID_ONLY"] == "1"
+
+
+@pytest.mark.parametrize("env,expected", [
+    ({}, "android"),
+    ({"PILOT_COMPANION": "1"}, "android"),
+    ({"BOT_TOKEN": "test"}, "telegram"),
+    ({"TELEGRAM_BOT_TOKEN": "test", "PILOT_COMPANION": "1"}, "both"),
+    ({"TELEGRAM_BOT_TOKEN": "test", "PILOT_ANDROID_ONLY": "1"}, "android"),
+    ({"PILOT_MODE": "android", "BOT_TOKEN": "test"}, "android"),
+    ({"PILOT_MODE": "both", "BOT_TOKEN": "test", "PILOT_ANDROID_ONLY": "1"}, "both"),
+    ({"PILOT_MODE": "telegram", "BOT_TOKEN": "test", "PILOT_COMPANION": "1"}, "telegram"),
+])
+def test_chat_mode(android, monkeypatch, env, expected):
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
+    cfg = config.load_config()
+    assert cfg.mode == expected
+    assert cfg.telegram_bot_token == ("" if expected == "android" else "test")
+
+
+def test_restored_workspace_cannot_enable_telegram(android, monkeypatch, tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(dict(telegram_bot_token="old", main_user_id=42, main_chat_id=123)))
+    app = PilotApp(config.load_config())
+    assert app.main_user_id is app.main_chat_id is app.contacts is None
+    assert not app.cfg.telegram_bot_token and app.cfg.android_only
+    app.store.save_config()
+    for mode in ("telegram", "both", "typo"):
+        monkeypatch.setenv("PILOT_MODE", mode)
+        with pytest.raises(ValueError, match="PILOT_MODE"):
+            config.load_config()
+    monkeypatch.setenv("PILOT_MODE", "telegram")
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "new")
+    cfg = config.load_config()
+    assert (cfg.main_user_id, cfg.main_chat_id) == (42, 123)
+    assert cfg.telegram_bot_token == "new"
+    assert not {"telegram_bot_token", "mode", "android_only"} & json.loads(path.read_text()).keys()
 
 
 @pytest.mark.asyncio
@@ -148,3 +184,30 @@ async def test_local_files_and_prompt_inbox(android, chat, tmp_path):
     (android.prompt_inbox_dir / "prompt.json").write_text('{"prompt":"next"}')
     await android.inbox.process()
     assert android.queue.get_nowait().prompt == "next"
+
+
+def test_serve_target_keeps_unrelated_services_and_rejects_public_route():
+    from companion.__main__ import serve_target
+
+    host = "server.example.ts.net:8443"
+    status = {"TCP": {"8443": {"HTTPS": True}}, "Web": {host: {
+        "Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}
+    }}}
+    assert serve_target({}) == "8443"
+    assert serve_target(None) == "8443"
+    assert serve_target(status) == "8444"
+    assert serve_target({"Foreground": {"abc": status}}) == "8444"
+    status["Web"][host]["Handlers"]["/"]["Proxy"] = "http://127.0.0.1:8765"
+    assert serve_target(status) == f"https://{host}/"
+    status["AllowFunnel"] = {host: True}
+    with pytest.raises(ValueError, match="Funnel"):
+        serve_target(status)
+
+
+def test_pair_url_requires_https_without_embedded_secrets():
+    from companion.__main__ import server_url
+
+    assert server_url("https://server.example:8443/chat") == "https://server.example:8443/chat"
+    for url in ("http://server", "https://a@b", "https://a?key=test", "https://a#code", "https://a b", "https://a:0"):
+        with pytest.raises(ValueError):
+            server_url(url)

@@ -30,8 +30,8 @@ object ChatAlerts {
 
     fun channels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel("connection", "Hintergrunddienst", NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel("chat", "Nachrichten", NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel("connection", "Background service", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel("chat", "Messages", NotificationManager.IMPORTANCE_HIGH))
     }
 
     fun schedule(context: Context, enabled: Boolean) {

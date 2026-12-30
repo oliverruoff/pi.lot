@@ -75,14 +75,14 @@ fun CommandMenu(close: () -> Unit, choose: (Slash) -> Unit) {
     LaunchedEffect(Unit) { Live.send("commands", "") }
     ModalBottomSheet(onDismissRequest = close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.82f).imePadding().padding(horizontal = 16.dp)) {
-            Text("Befehle & Skills", style = MaterialTheme.typography.headlineSmall)
+            Text("Commands & skills", style = MaterialTheme.typography.headlineSmall)
             OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(vertical = 10.dp),
                 leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true,
-                placeholder = { Text("Befehle durchsuchen") }, shape = MaterialTheme.shapes.extraLarge)
+                placeholder = { Text("Search commands") }, shape = MaterialTheme.shapes.extraLarge)
             LazyColumn {
                 items(commands, key = { it.name }) { CommandRow(it, false, choose) }
                 if (commands.isEmpty()) item {
-                    Text("Du kannst jeden /Befehl direkt eingeben.", Modifier.padding(vertical = 20.dp))
+                    Text("You can also type a slash command directly in the chat.", Modifier.padding(vertical = 20.dp))
                 }
             }
         }
@@ -104,7 +104,7 @@ fun QuestionCard(item: Question) {
                 color = MaterialTheme.colorScheme.primary)
             Text(item.title, style = MaterialTheme.typography.titleMedium)
             if (item.message.isNotBlank()) Text(item.message)
-            val options = if (item.method == "confirm") listOf("Ja", "Nein") else item.options
+            val options = if (item.method == "confirm") listOf("Yes", "No") else item.options
             Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
                 options.forEachIndexed { index, label ->
                     FilledTonalButton({
@@ -113,8 +113,8 @@ fun QuestionCard(item: Question) {
                 }
             }
             Row {
-                if (item.method != "confirm") TextButton({ entering = true }) { Text("Antwort eingeben") }
-                TextButton({ answer("/cancel") }) { Text("Abbrechen") }
+                if (item.method != "confirm") TextButton({ entering = true }) { Text("Enter answer") }
+                TextButton({ answer("/cancel") }) { Text("Cancel") }
             }
         }
     }
@@ -124,7 +124,7 @@ fun QuestionCard(item: Question) {
             OutlinedTextField(typed, { typed = it }, singleLine = item.secure,
                 keyboardOptions = if (item.secure) KeyboardOptions(keyboardType = KeyboardType.Password) else KeyboardOptions.Default,
                 visualTransformation = if (item.secure) PasswordVisualTransformation() else VisualTransformation.None)
-        }, confirmButton = { TextButton({ answer(typed) }) { Text("Senden") } })
+        }, confirmButton = { TextButton({ answer(typed) }) { Text("Send") } })
 }
 
 @Composable
@@ -136,26 +136,26 @@ fun AlertsDialog(close: () -> Unit) {
         context.startActivity(Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
             .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName).putExtra(Settings.EXTRA_CHANNEL_ID, id))
     }
-    AlertDialog(onDismissRequest = close, title = { Text("Benachrichtigungen") }, text = {
+    AlertDialog(onDismissRequest = close, title = { Text("Notifications") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             if (Chat.online && Chat.availableCommands.any { it.name == "/toggle" }) {
-                val target = if (Chat.appAlertsAfter < 0) "Telegram" else "pi.lot App"
-                Text("Aktiv: $target · Wechsel mit /toggle", color = MaterialTheme.colorScheme.primary)
+                val target = if (Chat.appAlertsAfter < 0) "Telegram" else "pi.lot app"
+                Text("Active: $target · Switch with /toggle", color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.height(12.dp))
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Direktempfang im Hintergrund", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+                Text("Instant background delivery", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
                 Switch(instant, {
                     instant = it
                     prefs.edit { putBoolean("instant", it) }
                 })
             }
-            Text(if (instant) "Android zeigt beim Direktempfang eine Dienstmeldung an. Du kannst diesen Kanal getrennt von den Chatnachrichten stummschalten."
-                else "Keine dauerhafte Statusmeldung. Wenn Android die Verbindung pausiert, ruft die App Nachrichten regelmäßig nach. Das kann 15 Minuten oder länger dauern.")
-            if (instant) TextButton({ channel("connection") }) { Text("Statuskanal in Android öffnen") }
-            TextButton({ channel("chat") }) { Text("Chatnachrichten in Android öffnen") }
+            Text(if (instant) "Android shows a persistent notification while pi.lot stays connected. You can mute it separately from chat notifications."
+                else "No persistent notification. If Android pauses the connection, pi.lot checks for new messages periodically. This can take 15 minutes or more.")
+            if (instant) TextButton({ channel("connection") }) { Text("Background service settings") }
+            TextButton({ channel("chat") }) { Text("Chat notification settings") }
         }
-    }, confirmButton = { TextButton(close) { Text("Fertig") } })
+    }, confirmButton = { TextButton(close) { Text("Done") } })
 }
 
 @Composable
@@ -169,20 +169,20 @@ fun CronjobsDialog(close: () -> Unit) {
     AlertDialog(onDismissRequest = close, properties = secureDialog, title = { Text("Cronjobs") },
         text = {
             when {
-                Chat.cronjobs == null && !failed -> Text("Cronjobs werden geladen …")
-                jobs == null -> Text("Cronjobs konnten nicht geladen werden.")
-                jobs.length() == 0 -> Text("Keine Cronjobs vorhanden.")
+                Chat.cronjobs == null && !failed -> Text("Loading cron jobs…")
+                jobs == null -> Text("Could not load cron jobs.")
+                jobs.length() == 0 -> Text("No cron jobs yet.")
                 else -> LazyColumn(Modifier.fillMaxWidth()) {
                     items(jobs.length()) { index ->
                         val job = jobs.getJSONObject(index)
                         if (index > 0) HorizontalDivider(Modifier.padding(vertical = 12.dp))
                         Text(job.getString("name"), fontWeight = FontWeight.Bold)
-                        val state = if (job.optBoolean("enabled", true)) "Aktiv" else "Deaktiviert"
+                        val state = if (job.optBoolean("enabled", true)) "Enabled" else "Disabled"
                         Text("$state · ${job.getString("schedule")}", color = MaterialTheme.colorScheme.primary)
                         Text(job.getString("prompt"), Modifier.padding(top = 4.dp))
                     }
                 }
             }
         },
-        confirmButton = { TextButton(close) { Text("Schließen") } })
+        confirmButton = { TextButton(close) { Text("Close") } })
 }

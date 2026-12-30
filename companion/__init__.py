@@ -76,19 +76,19 @@ class Companion:
 
     async def toggle(self, arg):
         if self.bridge.cfg.android_only:
-            return "Aktiv: pi.lot App. Telegram ist auf diesem Server deaktiviert."
+            return "Active: pi.lot app. Telegram is disabled on this server."
         workers = self.bridge.workers
         arg = arg.strip().lower()
         if arg not in ("", "app", "telegram", "status"):
-            return "Verwendung: /toggle [app|telegram|status]"
+            return "Usage: /toggle [app|telegram|status]"
         app = not workers.app_only if not arg else arg == "app"
         if arg != "status" and app != workers.app_only:
             if app and not self.db.execute("SELECT 1 FROM devices").fetchone():
-                return "Bitte zuerst die pi.lot App mit /pair verbinden. Telegram bleibt aktiv."
+                return "Pair the pi.lot app first with /pair. Telegram stays active until you switch."
             await self.set_delivery(app)
         if workers.app_only:
-            return "Aktiv: pi.lot App. Telegram erhält keine neuen Chatnachrichten.\nZurück mit /toggle telegram."
-        return "Aktiv: Telegram. Die pi.lot App zeigt den Verlauf ohne Benachrichtigungen.\nWechsel mit /toggle app."
+            return "Active: pi.lot app. Telegram will no longer receive new chat messages.\nSwitch back with /toggle telegram."
+        return "Active: Telegram. The pi.lot app shows your chat history without notifications.\nSwitch with /toggle app."
 
     async def set_delivery(self, app, *, revoke=False):
         app = app or self.bridge.cfg.android_only
@@ -130,11 +130,14 @@ class Companion:
         await self.set_delivery(False, revoke=True)
 
     async def local_pairing(self, reader, writer):
-        """Only available over the private Unix socket in Android-only mode."""
+        """Only the local administrator can access the private Unix socket."""
         try:
             command = await asyncio.wait_for(reader.readline(), 5)
             if command == b"pair\n":
-                writer.write((self.issue_code() + "\n").encode())
+                if self.bridge.delivery_ready:
+                    writer.write((self.issue_code() + "\n").encode())
+                else:
+                    writer.write(b"Send /start to your Telegram bot first, then run ./deploy.sh pair.\n")
             elif command == b"unpair\n":
                 await self.unpair()
                 writer.write(b"All devices revoked.\n")
@@ -235,7 +238,7 @@ class Companion:
             role = "draft"
         if role in ("draft", "assistant") and text.lstrip().startswith("<think>"):
             if role == "assistant":
-                self.publish(worker, "assistant", "Keine Textantwort verfügbar.")
+                self.publish(worker, "assistant", "No text reply available.")
             return
         event = dict(session=session, role=role, text=text[:65536], ts=int(time.time()))
         if detail:
@@ -295,7 +298,7 @@ class Companion:
         with path.open("rb") as file:
             data = await asyncio.to_thread(file.read, LIMIT + 1)
         if not 0 < len(data) <= LIMIT:
-            raise ValueError("Für die App bitte eine Datei bis 20 MiB wählen.")
+            raise ValueError("Choose a nonempty file up to 20 MiB for the app.")
         self.attachment(worker, None, path.name, session=session, size=len(data), content=data)
         if caption:
             self.publish(worker, "notice", caption, session=session)
@@ -345,7 +348,7 @@ class Companion:
                                             attachment=True))
             await ws.send(json.dumps(dict(queued=True, file=mid)))
         except Exception:
-            await ws.send('{"error":"Dateiübertragung fehlgeschlagen. Größe und Verbindung prüfen."}')
+            await ws.send('{"error":"File transfer failed. Check the file size and your connection."}')
 
     async def route(self, ws, text, request=None):
         async def ack(error=None):
@@ -355,14 +358,14 @@ class Companion:
             await ws.send(json.dumps(payload))
 
         if not isinstance(text, str) or not text.strip() or len(text.encode()) > 16000:
-            return await ack("Leere oder zu lange Nachricht.")
+            return await ack("Message is empty or too long.")
         text = text.strip()
         if text.startswith("/"):
             text = re.sub(r"^(/\S+)\s+", r"\1 ", text, count=1)
         async with self.bridge.workers.switching:
             worker = self.bridge.workers.active
         if not worker.delivery_ready:
-            return await ack("Bitte zuerst Telegram verbinden.")
+            return await ack("Connect Telegram first.")
         if text == "/sessions":
             await self.load_titles()
             await ws.send(json.dumps(self.sessions()))
@@ -372,8 +375,8 @@ class Companion:
         name = text.split(" ", 1)[0].split("@", 1)[0]
         if name in ("/pair", "/unpair"):
             if self.bridge.cfg.android_only:
-                return await ack("Geräte bitte direkt am pi.lot-Server verwalten.")
-            return await ack("Geräte bitte im privaten Telegram-Chat verwalten.")
+                return await ack("Manage devices on the pi.lot server.")
+            return await ack("Manage devices in your private Telegram chat.")
         worker.last_activity = time.monotonic()
         if name == "/toggle":
             self.publish(worker, "usercommand", text)
@@ -387,13 +390,13 @@ class Companion:
             return await ack()
         if text.startswith("/") and await worker.commands.handle(text, context):
             if name == "/steer":
-                self.publish(worker, "notice", "Steuerung gesendet." if worker.busy else "Kein laufender Auftrag.")
+                self.publish(worker, "notice", "Steering message sent." if worker.busy else "No task is running.")
             await ack()
             return
         if worker.pending_ui:
-            return await ack("Bitte beantworte zuerst die offene Frage.")
+            return await ack("Answer the pending question first.")
         if worker.configuration_dialog:
-            return await ack("Die Einstellungen sind noch geöffnet.")
+            return await ack("Finish setup before sending a message.")
         if name in self.menu.extensions:
             self.publish(worker, "usercommand", name)
             worker.queue.put_nowait(WorkItem(text.partition(" ")[2], command=name, invocation=text))
@@ -447,7 +450,7 @@ class Companion:
                 raise
             except Exception as exc:
                 logging.getLogger(__name__).warning("Message failed: %s", type(exc).__name__)
-                return await ws.send(json.dumps(dict(error="Befehl fehlgeschlagen. Bitte Status prüfen.",
+                return await ws.send(json.dumps(dict(error="Command failed. Check the server status.",
                                                      request=data["request"])))
         if op == "cronjobs":
             jobs = await asyncio.to_thread(self.cronjobs)
@@ -502,7 +505,7 @@ class Companion:
                             raise
                         except Exception as exc:
                             logging.getLogger(__name__).warning("Companion request failed: %s", type(exc).__name__)
-                            await ws.send('{"error":"Aktion fehlgeschlagen. Bitte Status prüfen."}')
+                            await ws.send('{"error":"Action failed. Check the server status."}')
                 finally:
                     sender.cancel()
                     await asyncio.gather(sender, return_exceptions=True)
@@ -517,19 +520,18 @@ class Companion:
 
 async def start(bridge):
     transport = Companion(bridge)
+    PAIR_SOCKET.parent.mkdir(mode=0o700, exist_ok=True)
+    directory = PAIR_SOCKET.parent.lstat()
+    if directory.st_uid != os.getuid() or directory.st_mode & 0o077:
+        raise PermissionError("Pairing requires a private socket directory")
     transport.server = await serve(
         transport.connect, os.getenv("PILOT_COMPANION_BIND", "127.0.0.1"), 8765,
         origins=[None], max_size=11 * 1024**2, max_queue=4, compression=None,
     )
-    if bridge.cfg.android_only:
-        PAIR_SOCKET.parent.mkdir(mode=0o700, exist_ok=True)
-        directory = PAIR_SOCKET.parent.lstat()
-        if directory.st_uid != os.getuid() or directory.st_mode & 0o077:
-            raise PermissionError("Pairing requires a private socket directory")
-        PAIR_SOCKET.unlink(missing_ok=True)
-        transport.pairing = await asyncio.start_unix_server(transport.local_pairing, PAIR_SOCKET, limit=64)
-        PAIR_SOCKET.chmod(0o600)
-    else:
+    PAIR_SOCKET.unlink(missing_ok=True)
+    transport.pairing = await asyncio.start_unix_server(transport.local_pairing, PAIR_SOCKET, limit=64)
+    PAIR_SOCKET.chmod(0o600)
+    if not bridge.cfg.android_only:
         bridge.app.add_handler(CommandHandler(["pair", "unpair", "toggle"], transport.command, filters.ChatType.PRIVATE), group=-1)
     transport.attach()
     try:

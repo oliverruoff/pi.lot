@@ -108,7 +108,7 @@ object Attachments {
     private fun prepare(context: Context, uri: Uri, caption: String, copy: File): ByteString {
         val resolver = context.contentResolver
         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "Datei"
+            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "File"
         val frame = Buffer().writeUtf8("U" + JSONObject().put("name", name).put("caption", caption) + "\n")
         val input = resolver.openInputStream(uri) ?: throw java.io.IOException()
         input.use {
@@ -149,7 +149,7 @@ object Attachments {
         val dir = directory(context)
         val task = runCatching { Transfer(File(dir, "$id.part"), size) }.getOrNull()
         if (task == null) {
-            Toast.makeText(context, "Kein Speicher verfügbar.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "No storage space available.", Toast.LENGTH_SHORT).show()
             return
         }
         transfers[id] = task
@@ -183,7 +183,7 @@ object Attachments {
             main.post {
                 if (transfers[id] === task) {
                     cancel(id)
-                    Toast.makeText(context, "Download unterbrochen.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Download interrupted.", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -203,13 +203,13 @@ object Attachments {
                 }.getOrDefault(false)
                 if (saved) available[id] = ready else {
                     task.path.delete()
-                    Toast.makeText(context, "Datei unvollständig.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "The file is incomplete.", Toast.LENGTH_SHORT).show()
                 }
             }
             "failed" -> {
                 cancel(id)
                 sizes[id] = -1
-                Toast.makeText(context, "Datei zurzeit nicht verfügbar.", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "This file is currently unavailable.", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -223,16 +223,16 @@ fun AttachButton() {
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             if (!Attachments.send(ctx, uri)) {
-                Toast.makeText(ctx, "Upload fehlgeschlagen · maximal 10 MB", Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, "Upload failed. Files must be 10 MiB or smaller.", Toast.LENGTH_LONG).show()
             }
         }
     }
     IconButton({
-        if (Chat.active in Chat.questions) Chat.notice = "Bitte beantworte zuerst die offene Frage."
+        if (Chat.active in Chat.questions) Chat.notice = "Please answer the pending question first."
         else pick.launch(arrayOf("*/*"))
     }, Modifier.size(38.dp),
         enabled = Chat.online && !Chat.pending && Chat.input.length <= 1000) {
-        Icon(Icons.Default.AttachFile, "Foto oder Datei senden", tint = LocalContentColor.current.copy(.75f))
+        Icon(Icons.Default.AttachFile, "Send a photo or file", tint = LocalContentColor.current.copy(.75f))
     }
 }
 
@@ -270,7 +270,7 @@ fun Attachment(line: Line, actions: () -> Unit, search: Regex? = null) {
             val ok = withContext(Dispatchers.IO) {
                 runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } } }.isSuccess
             }
-            Toast.makeText(ctx, if (ok) "Gespeichert" else "Speichern fehlgeschlagen", Toast.LENGTH_SHORT).show()
+            Toast.makeText(ctx, if (ok) "Saved" else "Could not save the file", Toast.LENGTH_SHORT).show()
         }
     }
     val sent = line.role == "userfile"
@@ -292,7 +292,7 @@ fun Attachment(line: Line, actions: () -> Unit, search: Regex? = null) {
         }
     }
     val fraction by animateFloatAsState(if (received != null && total > 0) received.toFloat() / total else 0f,
-        tween(100), label = "Dateiempfang")
+        tween(100), label = "Download progress")
     val size = Formatter.formatShortFileSize(ctx, total.coerceAtLeast(0))
     Column(Modifier.combinedClickable(onLongClick = actions, onClick = {
         when {
@@ -303,7 +303,7 @@ fun Attachment(line: Line, actions: () -> Unit, search: Regex? = null) {
             Chat.online -> Attachments.download(ctx, line.id, total)
         }
     })) {
-        image?.let { Image(it.asImageBitmap(), "Vorschau: ${line.text}",
+        image?.let { Image(it.asImageBitmap(), "Preview: ${line.text}",
             Modifier.heightIn(max = 240.dp).clip(RoundedCornerShape(12.dp))) }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 3.dp)) {
             val ink = LocalContentColor.current
@@ -318,24 +318,24 @@ fun Attachment(line: Line, actions: () -> Unit, search: Regex? = null) {
                     line.telegramOnly || total > Attachments.maxSize -> Icons.Default.Description
                     else -> Icons.Default.ArrowDownward
                 }, when {
-                    received != null -> "Abbrechen"
-                    file == null && (line.telegramOnly || total > Attachments.maxSize) -> "Download nicht verfügbar"
-                    file == null -> "Herunterladen"
-                    else -> "Speichern"
+                    received != null -> "Cancel"
+                    file == null && (line.telegramOnly || total > Attachments.maxSize) -> "Download unavailable"
+                    file == null -> "Download"
+                    else -> "Save"
                 })
             }
             Column(Modifier.padding(start = 10.dp)) {
                 SearchText(line.text, search, maxLines = if (search == null) 2 else Int.MAX_VALUE,
                     overflow = TextOverflow.Ellipsis)
                 Text(when {
-                    file != null -> "$size · Speichern unter …"
-                    line.telegramOnly -> "Nur in Telegram verfügbar"
+                    file != null -> "$size · Save as…"
+                    line.telegramOnly -> "Available only in Telegram"
                     received != null -> "${Formatter.formatShortFileSize(ctx, received)} / $size"
-                    total < 0 -> "Erneut versuchen"
-                    total == 0L -> if (Chat.online) "Größe abrufen …" else "Offline"
-                    total > Attachments.maxSize -> if (Chat.androidOnly) "$size · Download bis 20 MiB"
-                        else "$size · Über Telegram öffnen"
-                    else -> "$size · Herunterladen"
+                    total < 0 -> "Try again"
+                    total == 0L -> if (Chat.online) "Checking file size…" else "Offline"
+                    total > Attachments.maxSize -> if (Chat.androidOnly) "$size · Download limit: 20 MiB"
+                        else "$size · Open in Telegram"
+                    else -> "$size · Download"
                 }, color = ink.copy(.72f), style = MaterialTheme.typography.labelSmall)
             }
         }

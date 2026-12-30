@@ -46,11 +46,12 @@ data class Question(val id: String, val session: Int, val method: String, val ti
 }
 
 object Chat {
+    const val CONNECTING = "Connecting…"
     var lines by mutableStateOf(listOf<Line>())
     // Only the timeline includes waiting prompts. The cache and alerts use confirmed messages.
     private var queued by mutableStateOf(mapOf<String, Line>())
     val timeline get() = if (queued.isEmpty()) lines else lines + queued.values
-    var status by mutableStateOf("Verbindung wird aufgebaut …")
+    var status by mutableStateOf("")
     var paired by mutableStateOf(false)
     var online by mutableStateOf(false)
     var visible by mutableStateOf(false)
@@ -199,7 +200,7 @@ class ChatService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "forget") {
-            forget("Verbindung getrennt")
+            forget("Signed out")
             return START_NOT_STICKY
         }
         val background = Chat.paired && (intent?.action == "background" ||
@@ -207,7 +208,7 @@ class ChatService : Service() {
         val foreground = if (background) {
             runCatching {
                 startForeground(1, ChatAlerts.builder(this, "connection")
-                    .setContentTitle("pi.lot").setContentText("Direktempfang im Hintergrund")
+                    .setContentTitle("pi.lot").setContentText("Instant background delivery")
                     .setOngoing(true).setSilent(true).build())
             }.isSuccess
         } else {
@@ -219,11 +220,10 @@ class ChatService : Service() {
             code = intent.getStringExtra("code")!!
         }
         if (address.isEmpty()) {
-            Chat.status = "Mit deiner Instanz verbinden"
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        if (Chat.socket == null || code.isNotEmpty()) connect()
+        if (Chat.socket == null || intent?.hasExtra("code") == true) connect()
         return if (foreground) START_STICKY else START_NOT_STICKY
     }
 
@@ -255,7 +255,7 @@ class ChatService : Service() {
     private fun connect() {
         main.removeCallbacksAndMessages(null)
         Chat.socket?.cancel()
-        Chat.status = "Verbinde …"
+        Chat.status = Chat.CONNECTING
         val auth = code.ifEmpty { prefs.getString("token", "")!! }
         Chat.socket = http.newWebSocket(Request.Builder().url(address).build(), object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) { ws.send(auth) }
@@ -271,23 +271,23 @@ class ChatService : Service() {
                 main.post {
                     if (Chat.socket === ws) runCatching { receive(JSONObject(text)) }
                         .onFailure {
-                            disconnected(ws, false, "Serverantwort konnte nicht verarbeitet werden (${it.javaClass.simpleName}).")
+                            disconnected(ws, false, "Couldn’t read the server response (${it.javaClass.simpleName}).")
                             ws.cancel()
                         }
                 }
             }
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
                 ws.close(1000, null)
-                disconnected(ws, code == 4001, "Server hat die Verbindung beendet (WebSocket $code).")
+                disconnected(ws, code == 4001, "The server closed the connection (WebSocket $code).")
             }
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
                 val url = ws.request().url
                 val reason = when {
-                    response != null -> "HTTP ${response.code}: Kein WebSocket. Serveradresse und Port prüfen."
-                    t is java.net.UnknownHostException -> "DNS: Servername nicht gefunden. Tailscale und MagicDNS prüfen."
-                    t is javax.net.ssl.SSLException -> "TLS: Zertifikat oder sichere Verbindung fehlgeschlagen."
-                    t is java.net.SocketTimeoutException -> "Zeitüberschreitung. Prüfe den VPN-Zugriff für pi.lot."
-                    else -> "Verbindungsfehler (${t.javaClass.simpleName})."
+                    response != null -> "HTTP ${response.code} · No WebSocket connection. Check the server URL and port."
+                    t is java.net.UnknownHostException -> "DNS lookup failed. Check the server name, Tailscale and MagicDNS."
+                    t is javax.net.ssl.SSLException -> "TLS connection failed. Check the server certificate."
+                    t is java.net.SocketTimeoutException -> "Connection timed out. Check whether pi.lot can use your VPN."
+                    else -> "Connection failed (${t.javaClass.simpleName})."
                 }
                 disconnected(ws, false, "${url.host}:${url.port} · $reason")
             }
@@ -300,10 +300,11 @@ class ChatService : Service() {
             Chat.socket = null
             Chat.disconnected()
             when {
-                revoked -> forget("Code ungültig oder Gerät entfernt")
+                revoked -> forget(if (Chat.paired) "Device removed. Pair again with a new code."
+                    else "Invalid or expired code. Get a new code and try again.")
                 !Chat.paired -> forget(reason)
                 else -> {
-                    Chat.status = "Offline · neuer Versuch in ${delay}s"
+                    Chat.status = "Offline · retrying in ${delay}s"
                     main.postDelayed({ connect() }, delay * 1000)
                     delay = (delay * 2).coerceAtMost(60)
                 }
@@ -317,7 +318,7 @@ class ChatService : Service() {
             data.has("waiting") -> {
                 // Older servers only send a count.
                 if (!Chat.updateQueue(data) && Chat.visible) android.widget.Toast.makeText(this,
-                    "#${data.getInt("session")} · ${data.getInt("waiting")} ausstehend", android.widget.Toast.LENGTH_SHORT).show()
+                    "#${data.getInt("session")} · ${data.getInt("waiting")} queued", android.widget.Toast.LENGTH_SHORT).show()
                 return
             }
             data.has("cronjobs") -> { Chat.cronjobs = data; return }
@@ -355,7 +356,7 @@ class ChatService : Service() {
                 Live.update(data.getJSONArray("windows"))
                 val requests = Live.windows.filter { it.requested && it.id !in old }
                 if (requests.isNotEmpty()) ChatAlerts.post(this, requests.map {
-                    Line(0, Chat.active, "request", if (it.login) "Anmeldung angefragt" else "Bestätigung im Browser erforderlich",
+                    Line(0, Chat.active, "request", if (it.login) "Sign-in requested" else "Browser confirmation required",
                         System.currentTimeMillis() / 1000)
                 })
             }
@@ -389,7 +390,7 @@ class ChatService : Service() {
                 Live.watch()
                 ChatAlerts.schedule(this, true)
                 delay = 1
-                Chat.status = "Verbunden"
+                Chat.status = "Connected"
             }
             data.has("queued") || data.has("error") -> {
                 Chat.ack(data)

@@ -54,10 +54,10 @@ private fun SessionList(modifier: Modifier, close: () -> Unit) {
                 Column(Modifier.weight(1f)) {
                     Text(Chat.sessions[n].orEmpty().takeUnless { it.isBlank() || it == "Untitled" }
                         ?: Chat.lines.firstOrNull { it.role == "user" && it.session == n }?.text?.take(48)
-                        ?: "Neue Session", maxLines = 2, fontWeight = FontWeight.Medium)
+                        ?: "New session", maxLines = 2, fontWeight = FontWeight.Medium)
                     Text("#$n", fontSize = 12.sp, color = accent)
                 }
-                if (n == Chat.active) Icon(Icons.Default.Check, "Aktiv", tint = accent)
+                if (n == Chat.active) Icon(Icons.Default.Check, "Active", tint = accent)
             }
         }
     }
@@ -138,13 +138,13 @@ private fun PilotHeader(chrome: Color, ink: Color, sessions: () -> Unit, menu: (
             Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                 val subtitle = when {
                     !Chat.online -> Chat.status
-                    Chat.questions.containsKey(Chat.active) -> "Rückfrage"
-                    draft?.phase == "writing" -> "schreibt …"
-                    draft != null -> "arbeitet …"
-                    else -> Chat.sessions[Chat.active].orEmpty().takeUnless { it.isBlank() || it == "Untitled" } ?: "Neue Session"
+                    Chat.questions.containsKey(Chat.active) -> "Waiting for input"
+                    draft?.phase == "writing" -> "Writing…"
+                    draft != null -> "Working…"
+                    else -> Chat.sessions[Chat.active].orEmpty().takeUnless { it.isBlank() || it == "Untitled" } ?: "New session"
                 }
                 Text("pi.lot", color = ink, fontWeight = FontWeight.Bold, fontSize = 17.sp, lineHeight = 19.sp)
-                AnimatedContent("#${Chat.active} · $subtitle", label = "Aktivität") { title ->
+                AnimatedContent("#${Chat.active} · $subtitle", label = "Activity") { title ->
                     Text(title, color = if (Chat.online) MaterialTheme.colorScheme.primary else ink.copy(.72f),
                         fontSize = 12.sp, lineHeight = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -153,22 +153,22 @@ private fun PilotHeader(chrome: Color, ink: Color, sessions: () -> Unit, menu: (
         }
         Box {
             IconButton({ expanded = true }, Modifier.size(46.dp).shadow(2.dp, CircleShape).background(chrome)) {
-                Icon(Icons.Default.MoreVert, "Menü", tint = ink)
+                Icon(Icons.Default.MoreVert, "Menu", tint = ink)
             }
             DropdownMenu(expanded, { expanded = false }) {
-                DropdownMenuItem({ Text("Im Chat suchen") }, { expanded = false; menu("search") },
+                DropdownMenuItem({ Text("Search chat") }, { expanded = false; menu("search") },
                     leadingIcon = { Icon(Icons.Default.Search, null) })
-                DropdownMenuItem({ Text("Darstellung") }, { expanded = false; menu("style") }, leadingIcon = { Icon(Icons.Default.Palette, null) })
-                DropdownMenuItem({ Text("Benachrichtigungen") }, { expanded = false; menu("alerts") },
+                DropdownMenuItem({ Text("Appearance") }, { expanded = false; menu("style") }, leadingIcon = { Icon(Icons.Default.Palette, null) })
+                DropdownMenuItem({ Text("Notifications") }, { expanded = false; menu("alerts") },
                     leadingIcon = { Icon(Icons.Default.Notifications, null) })
-                DropdownMenuItem({ Text("Passwort-Tresor") }, { expanded = false; openVault() },
+                DropdownMenuItem({ Text("Password vault") }, { expanded = false; openVault() },
                     leadingIcon = { Icon(Icons.Default.Lock, null) }, enabled = Chat.online)
                 DropdownMenuItem({ Text("Sessions") }, { expanded = false; sessions() }, leadingIcon = { Icon(Icons.Default.Forum, null) })
                 DropdownMenuItem({ Text("Cronjobs") }, { expanded = false; Chat.cronjobs = null; menu("cronjobs") },
                     leadingIcon = { Icon(Icons.Default.Schedule, null) }, enabled = Chat.online)
-                DropdownMenuItem({ Text("Auftrag stoppen") }, { expanded = false; Chat.send("/stop") },
+                DropdownMenuItem({ Text("Stop task") }, { expanded = false; Chat.send("/stop") },
                     leadingIcon = { Icon(Icons.Default.StopCircle, null) }, enabled = Chat.online)
-                DropdownMenuItem({ Text("Gerät abmelden") }, { expanded = false; forget() },
+                DropdownMenuItem({ Text("Sign out") }, { expanded = false; forget() },
                     leadingIcon = { Icon(Icons.Default.Logout, null) })
             }
         }
@@ -184,7 +184,7 @@ private fun PromptBar(modifier: Modifier, minHeight: Dp, chrome: Color, ink: Col
         .heightIn(min = minHeight).padding(4.dp),
         verticalAlignment = Alignment.CenterVertically) {
         IconButton(commands, Modifier.size(39.dp).background(amber, CircleShape)) {
-            Icon(Icons.Default.Menu, "Befehle öffnen", tint = Color.White)
+            Icon(Icons.Default.Menu, "Open commands", tint = Color.White)
         }
         BasicTextField(Chat.editor, { if (it.text.length <= Chat.input.length || it.text.toByteArray().size <= 16000) Chat.editor = it },
             Modifier.weight(1f).focusRequester(focus).onFocusChanged { focused(it.isFocused) }
@@ -192,7 +192,7 @@ private fun PromptBar(modifier: Modifier, minHeight: Dp, chrome: Color, ink: Col
             textStyle = TextStyle(color = ink, fontFamily = face, fontSize = fontSize),
             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), maxLines = 6,
             decorationBox = { field ->
-                if (Chat.input.isEmpty()) Text("Nachricht", color = ink.copy(.54f), fontFamily = face, fontSize = fontSize)
+                if (Chat.input.isEmpty()) Text("Message", color = ink.copy(.54f), fontFamily = face, fontSize = fontSize)
                 field()
             })
         CompositionLocalProvider(LocalContentColor provides ink) { AttachButton() }
@@ -201,15 +201,15 @@ private fun PromptBar(modifier: Modifier, minHeight: Dp, chrome: Color, ink: Col
             IconButton({
                 context.startService(Intent(context, ChatService::class.java).setAction("visible"))
             }, Modifier.size(39.dp).background(amber, CircleShape)) {
-                Icon(Icons.Default.Refresh, "Erneut verbinden", tint = Color.White)
+                Icon(Icons.Default.Refresh, "Reconnect", tint = Color.White)
             }
             return@Row
         }
         val ready = !Chat.pending && Chat.input.isNotBlank() && Chat.input.toByteArray().size <= 16000
-        val color by animateColorAsState(if (ready) amber else ink.copy(.11f), label = "Versand")
+        val color by animateColorAsState(if (ready) amber else ink.copy(.11f), label = "Send")
         IconButton(send, Modifier.size(39.dp).background(color, CircleShape), enabled = ready) {
             if (Chat.pending) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-            else Icon(Icons.AutoMirrored.Filled.Send, "Senden", tint = if (ready) Color.White else ink.copy(.52f))
+            else Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = if (ready) Color.White else ink.copy(.52f))
         }
     }
 }
@@ -253,8 +253,8 @@ private fun BoxScope.Timeline(top: Dp, footer: Dp, dark: Boolean, pixel: Boolean
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val markwon = remember(context) { markdownRenderer(context) }
-    val date = remember { SimpleDateFormat("d. MMMM yyyy", Locale.GERMAN) }
-    val time = remember { SimpleDateFormat("HH:mm", Locale.GERMAN) }
+    val date = remember { SimpleDateFormat("MMMM d, yyyy", Locale.ENGLISH) }
+    val time = remember { SimpleDateFormat("HH:mm", Locale.ENGLISH) }
     val lines = Chat.timeline.asReversed().filter { l -> l.role != "panel" || Panels.views.any { it.message == l.id } }
     val requests = Live.windows.filter { it.requested }
     val questions = Chat.questions.values.toList()
@@ -331,7 +331,7 @@ private fun BoxScope.Timeline(top: Dp, footer: Dp, dark: Boolean, pixel: Boolean
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(if (w.login) Icons.Default.Lock else Icons.Default.TouchApp, null, tint = MaterialTheme.colorScheme.primary)
                     Column(Modifier.padding(horizontal = 10.dp).weight(1f)) {
-                        Text(if (w.login) "Anmeldung angefragt" else "Bestätigung im Browser", fontWeight = FontWeight.Bold)
+                        Text(if (w.login) "Sign-in requested" else "Browser confirmation", fontWeight = FontWeight.Bold)
                         Text("#${Chat.active} · ${w.origin}", style = MaterialTheme.typography.bodySmall)
                     }
                     TextButton({
@@ -340,8 +340,8 @@ private fun BoxScope.Timeline(top: Dp, footer: Dp, dark: Boolean, pixel: Boolean
                             Live.expanded = true
                             Live.send("take", w.id)
                         }
-                    }) { Text("Öffnen") }
-                    IconButton({ Live.send("deny", w.id) }, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Ablehnen") }
+                    }) { Text("Open") }
+                    IconButton({ Live.send("deny", w.id) }, Modifier.size(36.dp)) { Icon(Icons.Default.Close, "Decline") }
                 }
             }
         }
@@ -367,6 +367,14 @@ private fun BoxScope.Timeline(top: Dp, footer: Dp, dark: Boolean, pixel: Boolean
                 }
             }
         }
+        if (!searching && Chat.online && leading == 0 && lines.all { it.role == "startup" } &&
+            Chat.availableCommands.any { it.name == "/connect" }) {
+            item("setup") {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    FilledTonalButton({ Chat.send("/connect") }) { Text("Set up AI provider · /connect") }
+                }
+            }
+        }
     }
     SessionPullIndicator(pull, Modifier.align(Alignment.BottomCenter).padding(bottom = footer + 12.dp))
     if (searching) SearchControls(query, { query = it }, position, hits.size,
@@ -376,7 +384,7 @@ private fun BoxScope.Timeline(top: Dp, footer: Dp, dark: Boolean, pixel: Boolean
     AnimatedVisibility(!searching && !atEnd && !following, Modifier.align(Alignment.BottomEnd).padding(end = 8.dp, bottom = footer),
         enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut()) {
         SmallFloatingActionButton({ scope.launch { scroll.animateScrollToItem(0); following = true } },
-            shape = CircleShape) { Icon(Icons.Default.KeyboardArrowDown, "Zum Ende") }
+            shape = CircleShape) { Icon(Icons.Default.KeyboardArrowDown, "Scroll to bottom") }
     }
     login?.let { w ->
         if (requests.any { it.id == w.id && it.origin == w.origin }) LoginDialog(w) { login = null }
@@ -457,10 +465,10 @@ fun Conversation(forget: () -> Unit) {
                 Column(Modifier.safeDrawingPadding().padding(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Sessions", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.titleLarge)
-                        IconButton({ Chat.socket?.send("/sessions") }, enabled = Chat.online) { Icon(Icons.Default.Refresh, "Aktualisieren") }
+                        IconButton({ Chat.socket?.send("/sessions") }, enabled = Chat.online) { Icon(Icons.Default.Refresh, "Refresh") }
                     }
                     FilledTonalButton({ Chat.send("/new") }, Modifier.fillMaxWidth(), enabled = Chat.online) {
-                        Text("+ Neue Session")
+                        Text("+ New session")
                     }
                     SessionList(Modifier.weight(1f)) {}
                 }
@@ -504,24 +512,24 @@ fun Conversation(forget: () -> Unit) {
     if (dialog == "cronjobs") CronjobsDialog { dialog = "" }
     if (dialog == "alerts") AlertsDialog { dialog = "" }
     if (dialog == "commands") CommandMenu({ dialog = "" }) { choose(it, false) }
-    if (dialog == "style") AlertDialog(onDismissRequest = { dialog = "" }, title = { Text("Darstellung") },
+    if (dialog == "style") AlertDialog(onDismissRequest = { dialog = "" }, title = { Text("Appearance") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 PilotAnimation(2, Modifier.size(116.dp).align(Alignment.CenterHorizontally))
-                Text("Moin, Pilot! 01:23", fontFamily = if (pixel) retro else FontFamily.Default, fontSize = fontSize)
+                Text("Hello, pilot! 01:23", fontFamily = if (pixel) retro else FontFamily.Default, fontSize = fontSize)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Retro · VT323", Modifier.weight(1f))
                     Switch(pixel, { pixel = it })
                 }
-                Text("Schriftgröße · ${size.toInt()}")
+                Text("Font size · ${size.toInt()}")
                 Slider(size, { size = it }, valueRange = 13f..22f, steps = 8)
-                Text("Hintergrund", fontWeight = FontWeight.Bold)
-                TextButton({ wallpaper = "airfield" }) { Text("Flugplatz · Standard") }
-                TextButton({ wallpaper = "plain" }) { Text("Einfarbig") }
-                TextButton({ pick.launch(arrayOf("image/*")) }) { Text("Eigenes Bild auswählen") }
+                Text("Background", fontWeight = FontWeight.Bold)
+                TextButton({ wallpaper = "airfield" }) { Text("Airfield · Default") }
+                TextButton({ wallpaper = "plain" }) { Text("Solid color") }
+                TextButton({ pick.launch(arrayOf("image/*")) }) { Text("Choose your own image") }
             }
-        }, confirmButton = { TextButton({ dialog = "" }) { Text("Fertig") } })
+        }, confirmButton = { TextButton({ dialog = "" }) { Text("Done") } })
     if (dialog == "sessions") AlertDialog(onDismissRequest = { dialog = "" }, title = { Text("Sessions") },
         text = { SessionList(Modifier.fillMaxWidth()) { dialog = "" } },
-        confirmButton = { TextButton({ Chat.send("/new"); dialog = "" }, enabled = Chat.online) { Text("Neue Session") } })
+        confirmButton = { TextButton({ Chat.send("/new"); dialog = "" }, enabled = Chat.online) { Text("New session") } })
 }

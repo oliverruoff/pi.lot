@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from telegram import Bot, Update
+from telegram.error import InvalidToken
 from telegram.ext import (
     Application,
     ApplicationBuilder,
@@ -44,8 +45,8 @@ class PilotApp:
 
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
-        self.main_user_id: int | None = cfg.main_user_id
-        self.main_chat_id: int | None = cfg.main_chat_id
+        self.main_user_id: int | None = None if cfg.android_only else cfg.main_user_id
+        self.main_chat_id: int | None = None if cfg.android_only else cfg.main_chat_id
 
         self.commands = Commands(self)
         self.jobs = PromptQueue(self)
@@ -103,8 +104,11 @@ class PilotApp:
         return self.workers.app_only
 
     async def run(self) -> None:
+        # pi's bundled tools need the resolved mode, including on legacy installs.
+        os.environ["PILOT_ANDROID_ONLY"] = "1" if self.cfg.android_only else "0"
         if self.cfg.android_only:
-            os.environ["PILOT_ANDROID_ONLY"] = "1"  # Pass the resolved mode to pi extensions.
+            for key in ("TELEGRAM_BOT_TOKEN", "BOT_TOKEN", "PILOT_TELEGRAM_CONTACTS"):
+                os.environ.pop(key, None)
         else:
             self.store.load_auth()
             os.environ["PILOT_TELEGRAM_CONTACTS"] = str(self.contacts.path)
@@ -119,18 +123,19 @@ class PilotApp:
             self.app = ApplicationBuilder().token(self.cfg.telegram_bot_token).concurrent_updates(True).build()
             self.app.add_handler(MessageHandler(filters.ALL, self.on_update))
             self.app.add_handler(CallbackQueryHandler(self.on_callback_query))
-            await self.app.initialize()
+            try:
+                await self.app.initialize()
+            except InvalidToken:
+                # The original exception can contain the bot token.
+                raise RuntimeError("Invalid Telegram token. Run ./deploy.sh setup to replace it.") from None
             await self.app.start()
 
-        if self.cfg.android_only or os.getenv("PILOT_COMPANION") == "1":
+        if self.cfg.mode in ("android", "both"):
             try:
                 from companion import start
-
-                await start(self)
-            except Exception:
-                if self.cfg.android_only:
-                    raise
-                log.exception("Optional companion unavailable; continuing with Telegram")
+            except ImportError as error:
+                raise RuntimeError("Android requires the companion image. Run ./deploy.sh setup.") from error
+            await start(self)
 
         # Restore the delivery channel before any queued job or file can be sent.
         self.workers.run(self)
@@ -147,7 +152,8 @@ class PilotApp:
             await self.app.updater.start_polling()  # type: ignore[union-attr]
 
         await self._announce_start()
-        log.info("pi.lot started; Telegram polling %s", "enabled" if self.app else "disabled")
+        # deploy.sh waits for this line even when LOG_LEVEL suppresses info messages.
+        print(f"pi.lot ready ({self.cfg.mode})", flush=True)
         await asyncio.Event().wait()
 
     async def _announce_start(self) -> None:

@@ -76,9 +76,9 @@ fun rememberOpenVault(): () -> Unit {
     }
     return {
         val prompt = context.getSystemService(KeyguardManager::class.java)
-            .createConfirmDeviceCredentialIntent("pi.lot Tresor", "Bestätige die Geräteentsperrung")
+            .createConfirmDeviceCredentialIntent("pi.lot vault", "Unlock your device to open the vault")
         if (prompt != null) confirm.launch(prompt)
-        else Chat.notice = "Richte zunächst eine sichere Gerätesperre ein."
+        else Chat.notice = "Set up a secure screen lock on your device first."
     }
 }
 
@@ -94,13 +94,13 @@ fun VaultDialog() {
             Column(Modifier.safeDrawingPadding().padding(16.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Lock, null)
-                    Text(" Tresor", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                    IconButton({ Vault.editing = Account("", "", "") }) { Icon(Icons.Default.Add, "Neuer Zugang") }
-                    IconButton(Vault::lock) { Icon(Icons.Default.Close, "Sperren") }
+                    Text(" Password vault", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                    IconButton({ Vault.editing = Account("", "", "") }) { Icon(Icons.Default.Add, "New login") }
+                    IconButton(Vault::lock) { Icon(Icons.Default.Close, "Lock vault") }
                 }
                 OutlinedTextField(search, { search = it; Vault.hide() }, Modifier.fillMaxWidth(),
-                    label = { Text("Website oder Benutzername") }, singleLine = true)
-                Text("Gespeichert auf deinem pi.lot-Server · Automatische Sperre nach 2 Minuten",
+                    label = { Text("Website or username") }, singleLine = true)
+                Text("Saved on your pi.lot server · Locks automatically after 2 minutes",
                     Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.bodySmall)
                 LazyColumn {
                     items(Vault.accounts.filter { "${it.origin} ${it.user}".contains(search, true) }, key = { it.id }) { a ->
@@ -118,11 +118,11 @@ fun VaultDialog() {
                                         Vault.reveal = a.id
                                         Live.send("vaultReveal", a.id, "origin" to a.origin)
                                     }
-                                }, Modifier.size(38.dp)) { Icon(Icons.Default.Visibility, "Passwort anzeigen") }
+                                }, Modifier.size(38.dp)) { Icon(Icons.Default.Visibility, "Show password") }
                                 IconButton({ Vault.hide(); Vault.editing = a }, Modifier.size(38.dp)) {
-                                    Icon(Icons.Default.Edit, "Ändern")
+                                    Icon(Icons.Default.Edit, "Edit")
                                 }
-                                IconButton({ deleting = a }, Modifier.size(38.dp)) { Icon(Icons.Default.Delete, "Löschen") }
+                                IconButton({ deleting = a }, Modifier.size(38.dp)) { Icon(Icons.Default.Delete, "Delete") }
                             }
                         })
                     }
@@ -131,35 +131,35 @@ fun VaultDialog() {
         }
         deleting?.let { a ->
             AlertDialog(onDismissRequest = { deleting = null }, properties = secureDialog,
-                title = { Text("Zugang löschen?") }, text = { Text("${a.origin}\n${a.user}") },
-                confirmButton = { TextButton({ Live.send("vaultDelete", a.id); deleting = null }) { Text("Löschen") } },
-                dismissButton = { TextButton({ deleting = null }) { Text("Abbrechen") } })
+                title = { Text("Delete login?") }, text = { Text("${a.origin}\n${a.user}") },
+                confirmButton = { TextButton({ Live.send("vaultDelete", a.id); deleting = null }) { Text("Delete") } },
+                dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } })
         }
         Vault.editing?.let { a ->
             var origin by remember(a) { mutableStateOf(a.origin) }
             var user by remember(a) { mutableStateOf(a.user) }
             var pw by remember(a) { mutableStateOf("") }
             AlertDialog(onDismissRequest = { Vault.editing = null }, properties = secureDialog,
-                title = { Text(if (a.id.isEmpty()) "Neuer Zugang" else "Zugang ändern") },
+                title = { Text(if (a.id.isEmpty()) "New login" else "Edit login") },
                 text = {
                     Column {
                         OutlinedTextField(origin, { origin = it.trim() }, label = { Text("https://example.org") },
                             singleLine = true, readOnly = a.id.isNotEmpty())
-                        OutlinedTextField(user, { user = it }, label = { Text("Benutzername") }, singleLine = true)
+                        OutlinedTextField(user, { user = it }, label = { Text("Username") }, singleLine = true)
                         PasswordField(pw) { pw = it }
                         if (Chat.notice.isNotEmpty()) Text(Chat.notice)
                     }
                 }, confirmButton = {
                     TextButton({ Live.send("vaultSave", a.id, "origin" to origin, "user" to user, "password" to pw) },
-                        enabled = pw.isNotBlank() && origin.startsWith("https://")) { Text("Speichern") }
-                }, dismissButton = { TextButton({ Vault.editing = null }) { Text("Abbrechen") } })
+                        enabled = pw.isNotBlank() && origin.startsWith("https://")) { Text("Save") }
+                }, dismissButton = { TextButton({ Vault.editing = null }) { Text("Cancel") } })
         }
     }
 }
 
 @Composable
 fun PasswordField(value: String, change: (String) -> Unit) {
-    OutlinedTextField(value, change, label = { Text("Passwort") }, singleLine = true,
+    OutlinedTextField(value, change, label = { Text("Password") }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         visualTransformation = PasswordVisualTransformation())
 }
@@ -168,12 +168,12 @@ fun PasswordField(value: String, change: (String) -> Unit) {
 fun VaultProposal(a: Account) {
     Surface(shape = MaterialTheme.shapes.large, tonalElevation = 4.dp) {
         Column(Modifier.padding(16.dp)) {
-            Text("Zugang speichern oder ersetzen?", style = MaterialTheme.typography.titleMedium)
+            Text("Save or replace this login?", style = MaterialTheme.typography.titleMedium)
             Text("${a.origin}\n${a.user}")
-            Text("Nur bestätigen, wenn du pi.lot diese Daten selbst gegeben hast.", style = MaterialTheme.typography.bodySmall)
+            Text("Only confirm if you gave pi.lot these credentials yourself.", style = MaterialTheme.typography.bodySmall)
             Row {
-                TextButton({ Live.send("approveVault", a.id, "allow" to false) }) { Text("Ablehnen") }
-                Button({ Live.send("approveVault", a.id, "allow" to true) }) { Text("Speichern") }
+                TextButton({ Live.send("approveVault", a.id, "allow" to false) }) { Text("Decline") }
+                Button({ Live.send("approveVault", a.id, "allow" to true) }) { Text("Save") }
             }
         }
     }

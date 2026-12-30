@@ -191,13 +191,13 @@ private fun PanelTitle(panel: Panel, canMinimize: Boolean, full: Boolean, modifi
         Text(panel.title, Modifier.padding(start = 7.dp).weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.labelLarge)
         if (canMinimize) IconButton({ Panels.minimized = true }, Modifier.size(34.dp)) {
-            Icon(Icons.Default.Remove, "Minimieren")
+            Icon(Icons.Default.Remove, "Minimize")
         }
         IconButton({ Panels.full = if (full) "" else panel.id }, Modifier.size(36.dp)) {
-            Icon(if (full) Icons.Default.FullscreenExit else Icons.Default.Fullscreen, "Größe ändern")
+            Icon(if (full) Icons.Default.FullscreenExit else Icons.Default.Fullscreen, "Resize")
         }
         IconButton({ Panels.close(panel) }, Modifier.size(36.dp)) {
-            Icon(Icons.Default.Close, "Ansicht schließen")
+            Icon(Icons.Default.Close, "Close view")
         }
     }
 }
@@ -232,7 +232,7 @@ fun PanelWindows(top: Dp, bottom: Dp) {
         if (Panels.minimized) {
             FilledTonalButton({ Panels.minimized = false }, Modifier.align(Alignment.BottomStart)) {
                 Icon(Icons.Default.Widgets, null)
-                Text(" Ansichten · ${windows.size}")
+                Text(" Views · ${windows.size}")
             }
             return@BoxWithConstraints
         }

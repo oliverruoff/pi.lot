@@ -103,7 +103,7 @@ internal fun BoxScope.SearchControls(
         shape = MaterialTheme.shapes.extraLarge, tonalElevation = 3.dp, shadowElevation = 3.dp) {
         Column(Modifier.fillMaxWidth().padding(bottom = 5.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Suche schließen") }
+                IconButton(close) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Close search") }
                 BasicTextField(query.text, { update(query.copy(text = it)) },
                     Modifier.weight(1f).testTag("search").focusRequester(focus).padding(vertical = 10.dp),
                     singleLine = true,
@@ -112,18 +112,18 @@ internal fun BoxScope.SearchControls(
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = LocalContentColor.current),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     decorationBox = { field ->
-                        if (query.text.isEmpty()) Text("Im Chat suchen", color = LocalContentColor.current.copy(.6f))
+                        if (query.text.isEmpty()) Text("Search chat", color = LocalContentColor.current.copy(.6f))
                         field()
                     })
                 if (query.text.isNotEmpty()) IconButton({
                     update(query.copy(text = ""))
                     focus.requestFocus()
                     keyboard?.show()
-                }) { Icon(Icons.Default.Close, "Suchtext löschen") }
+                }) { Icon(Icons.Default.Close, "Clear search") }
             }
             FlowRow(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                Option("Groß-/Kleinschreibung", query.matchCase) { update(query.copy(matchCase = it)) }
-                Option("Ganze Wörter", query.words) { update(query.copy(words = it)) }
+                Option("Match case", query.matchCase) { update(query.copy(matchCase = it)) }
+                Option("Whole words", query.words) { update(query.copy(words = it)) }
             }
         }
     }
@@ -131,15 +131,15 @@ internal fun BoxScope.SearchControls(
         shape = CircleShape, tonalElevation = 3.dp, shadowElevation = 3.dp) {
         Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton({ step(1) }, enabled = count > 1) {
-                Icon(Icons.Default.KeyboardArrowUp, "Älterer Treffer")
+                Icon(Icons.Default.KeyboardArrowUp, "Older match")
             }
             Text(when {
-                query.pattern == null -> "Chat durchsuchen"
-                count == 0 -> "Keine Treffer"
-                else -> "${position + 1} von $count"
+                query.pattern == null -> "Enter a search term"
+                count == 0 -> "No matches"
+                else -> "${position + 1} of $count"
             }, Modifier.padding(horizontal = 10.dp), style = MaterialTheme.typography.labelLarge)
             IconButton({ step(-1) }, enabled = count > 1) {
-                Icon(Icons.Default.KeyboardArrowDown, "Neuerer Treffer")
+                Icon(Icons.Default.KeyboardArrowDown, "Newer match")
             }
         }
     }

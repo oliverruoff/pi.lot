@@ -357,7 +357,7 @@ class Browser:
                 if win.session != self.active or (win.owner and win.owner is not ws):
                     raise ValueError()
                 if op == "login" and (not win.login or win.info()["origin"] != data["origin"]):
-                    await ws.send('{"browserError":"Ziel hat sich geändert. Bitte nochmals prüfen."}')
+                    await ws.send('{"browserError":"The site has changed. Check the address again."}')
                     return
                 if op in ("take", "login"):
                     win.owner = ws
@@ -368,7 +368,7 @@ class Browser:
                 page = win.page
                 if op == "release":
                     if await page.locator('input[type=password]').evaluate_all("(els) => els.some(e => e.value)"):
-                        await ws.send('{"browserError":"Zuerst anmelden oder Passwortfeld leeren."}')
+                        await ws.send('{"browserError":"Sign in or clear the password field first."}')
                         return
                     win.owner = None
                     win.login = win.verification = False
@@ -387,12 +387,12 @@ class Browser:
                     if data.get("entry"):
                         data = self.interactive.vault.get(data["entry"], data["origin"])
                     if not await page.evaluate(FILL_LOGIN, data):
-                        await ws.send('{"browserError":"Kein passendes Formular. Bitte im Livefenster anmelden."}')
+                        await ws.send('{"browserError":"No matching form found. Sign in using the live browser."}')
                     elif data.get("remember") is True and self.interactive:
                         self.interactive.vault.save(data["origin"], data["user"], data["password"])
-                        await ws.send('{"browserError":"Zugang im Tresor gespeichert."}')
+                        await ws.send('{"browserError":"Login saved to the vault."}')
         except Exception:
-            await ws.send('{"browserError":"Browseraktion nicht möglich. Fenster und Steuerung prüfen."}')
+            await ws.send('{"browserError":"Browser action failed. Check the browser window and who has control."}')
 
 
 FILL_LOGIN = """({origin, user, password}) => {

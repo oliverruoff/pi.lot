@@ -106,8 +106,8 @@ object Live {
 @Composable
 private fun CursorOverlay() {
     val p = Live.pointer
-    val x by animateFloatAsState(p?.x ?: 560f, tween(230, easing = FastOutSlowInEasing), label = "Zeiger X")
-    val y by animateFloatAsState(p?.y ?: 360f, tween(230, easing = FastOutSlowInEasing), label = "Zeiger Y")
+    val x by animateFloatAsState(p?.x ?: 560f, tween(230, easing = FastOutSlowInEasing), label = "Pointer X")
+    val y by animateFloatAsState(p?.y ?: 360f, tween(230, easing = FastOutSlowInEasing), label = "Pointer Y")
     val ring = remember { Animatable(1f) }
     val alpha = remember { Animatable(0f) }
     LaunchedEffect(p) {
@@ -154,19 +154,19 @@ fun BrowserOverlay(top: Dp, bottom: Dp) {
     }
     var closing by remember(w.id) { mutableStateOf(false) }
     var closeSession by remember(closing) { mutableStateOf(false) }
-    if (closing) AlertDialog(onDismissRequest = { closing = false }, title = { Text("Tab schließen?") },
+    if (closing) AlertDialog(onDismissRequest = { closing = false }, title = { Text("Close tab?") },
         text = {
             Column {
                 Text(w.origin)
-                CheckOption("Alle Tabs von „${w.name}“ schließen und Browserdaten dieser Sitzung löschen",
+                CheckOption("Close all tabs for “${w.name}” and clear browsing data for this session",
                     closeSession) { closeSession = it }
             }
         },
         confirmButton = { TextButton({
             Live.send(if (closeSession) "close-session" else "close", w.id)
             closing = false
-        }) { Text("Schließen") } },
-        dismissButton = { TextButton({ closing = false }) { Text("Abbrechen") } })
+        }) { Text("Close") } },
+        dismissButton = { TextButton({ closing = false }) { Text("Cancel") } })
     BoxWithConstraints(Modifier.fillMaxSize().padding(top = top, bottom = bottom).padding(horizontal = 8.dp)) {
         var measured by remember { mutableStateOf(IntSize.Zero) }
         val xMax = (constraints.maxWidth - measured.width).coerceAtLeast(0).toFloat()
@@ -191,12 +191,12 @@ fun BrowserOverlay(top: Dp, bottom: Dp) {
                     Text(w.origin.removePrefix("https://"), Modifier.weight(1f).padding(horizontal = 5.dp),
                         fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     IconButton({ Live.expanded = !large }, Modifier.size(36.dp)) {
-                        Icon(if (large) Icons.Default.FullscreenExit else Icons.Default.Fullscreen, "Größe")
+                        Icon(if (large) Icons.Default.FullscreenExit else Icons.Default.Fullscreen, "Resize")
                     }
                     IconButton({ Live.expanded = false; Live.hidden = true; Live.frame = null; Live.watch() },
-                        Modifier.size(36.dp)) { Icon(Icons.Default.Remove, "Ausblenden") }
+                        Modifier.size(36.dp)) { Icon(Icons.Default.Remove, "Hide") }
                     IconButton({ closing = true }, Modifier.size(34.dp), enabled = !w.busy || w.mine) {
-                        Icon(Icons.Default.Close, "Tab schließen")
+                        Icon(Icons.Default.Close, "Close tab")
                     }
                 }
                 if (Live.windows.size > 1) {
@@ -246,9 +246,9 @@ fun BrowserOverlay(top: Dp, bottom: Dp) {
                     Box(Modifier.aspectRatio(1120f / 720).then(transform).graphicsLayer {
                         scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y
                     }.then(touch), contentAlignment = Alignment.Center) {
-                        if (frame == null) Text(if (w.busy && !w.mine) "In Steuerung" else "Verbinde …")
+                        if (frame == null) Text(if (w.busy && !w.mine) "Another device has control" else "Connecting…")
                         else {
-                            Image(frame.bitmap, "Livebrowser", Modifier.fillMaxSize())
+                            Image(frame.bitmap, "Live browser", Modifier.fillMaxSize())
                             CursorOverlay()
                         }
                     }
@@ -259,7 +259,7 @@ fun BrowserOverlay(top: Dp, bottom: Dp) {
                     if (controls) ControlBar(w)
                     Button({ Live.send(if (w.mine) "release" else "take", w.id) },
                         Modifier.fillMaxWidth().padding(horizontal = 10.dp), enabled = !w.busy || w.mine) {
-                        Text(if (w.mine) "An pi.lot zurückgeben" else "Steuerung übernehmen")
+                        Text(if (w.mine) "Return control to pi.lot" else "Take control")
                     }
                 }
             }
@@ -273,12 +273,12 @@ private fun ControlBar(w: WindowInfo) {
     Row(Modifier.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
         OutlinedTextField(value, { value = it }, Modifier.weight(1f), singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            visualTransformation = PasswordVisualTransformation(), placeholder = { Text("Eingabe") },
+            visualTransformation = PasswordVisualTransformation(), placeholder = { Text("Enter text") },
             colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White,
                 focusedPlaceholderColor = Color(0xffc7dae3), unfocusedPlaceholderColor = Color(0xffc7dae3),
                 focusedBorderColor = Color(0xffffb571), cursorColor = Color(0xffffb571)))
-        IconButton({ Live.send("type", w.id, "text" to value); value = "" }) { Icon(Icons.Default.Keyboard, "Einfügen") }
-        IconButton({ Live.send("key", w.id, "key" to "Backspace") }) { Icon(Icons.Default.Backspace, "Löschen") }
+        IconButton({ Live.send("type", w.id, "text" to value); value = "" }) { Icon(Icons.Default.Keyboard, "Insert text") }
+        IconButton({ Live.send("key", w.id, "key" to "Backspace") }) { Icon(Icons.Default.Backspace, "Backspace") }
         IconButton({ Live.send("key", w.id, "key" to "Enter") }) { Icon(Icons.Default.KeyboardReturn, "Enter") }
     }
 }
@@ -299,10 +299,10 @@ fun LoginDialog(w: WindowInfo, close: () -> Unit) {
     var password by remember { mutableStateOf("") }
     var rememberLogin by remember { mutableStateOf(false) }
     AlertDialog(onDismissRequest = close, properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
-        title = { Text("Im Browser anmelden") }, text = {
+        title = { Text("Sign in to the website") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(w.origin, fontSize = 16.sp)
-                Text("Prüfe die Adresse. Die Eingaben gehen über deinen Server direkt an diese Seite. Bestätige die Anmeldung selbst im Livefenster.")
+                Text("Check the address. Your server sends your credentials directly to this website. Confirm the sign-in yourself in the live browser.")
                 w.accounts.forEach { account ->
                     FilledTonalButton({
                         Live.select(w.id)
@@ -311,12 +311,12 @@ fun LoginDialog(w: WindowInfo, close: () -> Unit) {
                         close()
                     }) {
                         Icon(Icons.Default.Lock, null)
-                        Text(" ${account.user.ifEmpty { "Aus Tresor" }}")
+                        Text(" ${account.user.ifEmpty { "From vault" }}")
                     }
                 }
-                OutlinedTextField(user, { user = it }, label = { Text("E-Mail oder Benutzername") }, singleLine = true)
+                OutlinedTextField(user, { user = it }, label = { Text("Email or username") }, singleLine = true)
                 PasswordField(password) { password = it }
-                CheckOption("Im pi.lot-Tresor merken", rememberLogin) { rememberLogin = it }
+                CheckOption("Save in pi.lot vault", rememberLogin) { rememberLogin = it }
             }
         }, confirmButton = {
             TextButton({
@@ -326,8 +326,8 @@ fun LoginDialog(w: WindowInfo, close: () -> Unit) {
                     "remember" to rememberLogin)
                 password = ""
                 close()
-            }, enabled = password.isNotEmpty() && w.origin.startsWith("https://")) { Text("Ausfüllen") }
+            }, enabled = password.isNotEmpty() && w.origin.startsWith("https://")) { Text("Fill in") }
         }, dismissButton = {
-            TextButton({ Live.select(w.id); Live.expanded = true; Live.send("take", w.id); close() }) { Text("Selbst steuern") }
+            TextButton({ Live.select(w.id); Live.expanded = true; Live.send("take", w.id); close() }) { Text("Take control") }
         })
 }

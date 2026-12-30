@@ -32,7 +32,7 @@ def test_reads_first_user_prompt_and_last_message_time(tmp_path):
         encoding="utf-8",
     )
 
-    assert read_session_info(str(session_file)) == ("Explain the project", "12.07. 09:30")
+    assert read_session_info(str(session_file)) == ("Explain the project", "2026-07-12 09:30")
 
 
 def test_missing_session_uses_empty_defaults(tmp_path):
