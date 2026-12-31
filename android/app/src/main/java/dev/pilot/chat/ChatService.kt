@@ -356,7 +356,7 @@ class ChatService : Service() {
                 Live.update(data.getJSONArray("windows"))
                 val requests = Live.windows.filter { it.requested && it.id !in old }
                 if (requests.isNotEmpty()) ChatAlerts.post(this, requests.map {
-                    Line(0, Chat.active, "request", if (it.login) "Sign-in requested" else "Browser confirmation required",
+                    Line(0, Chat.active, "request", it.requestText,
                         System.currentTimeMillis() / 1000)
                 })
             }

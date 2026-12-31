@@ -22,6 +22,8 @@ import org.json.*
 
 data class Account(val id: String, val origin: String, val user: String)
 
+const val VAULT_REUSE_NOTICE = "pi.lot can sign in automatically when this is the only saved account for this address."
+
 object Vault {
     var accounts by mutableStateOf(listOf<Account>())
     var proposals by mutableStateOf(listOf<Account>())
@@ -147,6 +149,7 @@ fun VaultDialog() {
                             singleLine = true, readOnly = a.id.isNotEmpty())
                         OutlinedTextField(user, { user = it }, label = { Text("Username") }, singleLine = true)
                         PasswordField(pw) { pw = it }
+                        Text(VAULT_REUSE_NOTICE, style = MaterialTheme.typography.bodySmall)
                         if (Chat.notice.isNotEmpty()) Text(Chat.notice)
                     }
                 }, confirmButton = {
@@ -189,6 +192,7 @@ fun VaultProposal(a: Account) {
             Text("Save or replace this login?", style = MaterialTheme.typography.titleMedium)
             Text("${a.origin}\n${a.user}")
             Text("Only confirm if you gave pi.lot these credentials yourself.", style = MaterialTheme.typography.bodySmall)
+            Text(VAULT_REUSE_NOTICE, style = MaterialTheme.typography.bodySmall)
             Row {
                 TextButton({ Live.send("approveVault", a.id, "allow" to false) }) { Text("Decline") }
                 Button({ Live.send("approveVault", a.id, "allow" to true) }) { Text("Save") }

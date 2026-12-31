@@ -30,8 +30,14 @@ import org.json.*
 import kotlin.math.roundToInt
 
 data class WindowInfo(val id: String, val name: String, val origin: String, val login: Boolean,
-                      val busy: Boolean, val mine: Boolean, val verification: Boolean, val accounts: List<Account>) {
-    val requested get() = (login || verification) && !busy
+                      val busy: Boolean, val mine: Boolean, val verification: Boolean, val accounts: List<Account>,
+                      val autoLogin: Boolean = false, val loginStatus: String = "", val loginRunning: Boolean = false) {
+    val requested get() = (login || verification) && !busy && !loginRunning
+    val requestText get() = when {
+        !login -> "Please complete the check in the live browser."
+        accounts.isNotEmpty() -> "Please choose an account so I can sign in."
+        else -> "I need your sign-in details to continue. Please use the secure form."
+    }
 }
 data class Frame(val id: String, val bitmap: ImageBitmap, val x: Int, val y: Int)
 data class Pointer(val x: Float, val y: Float, val click: Boolean, val event: Long)
@@ -82,12 +88,27 @@ object Live {
             val w = array.getJSONObject(it)
             WindowInfo(w.getString("id"), w.getString("name"), w.getString("origin"),
                 w.getBoolean("login"), w.getBoolean("busy"), w.getBoolean("mine"), w.optBoolean("verification"),
-                Vault.entries(w.optJSONArray("accounts") ?: JSONArray()))
+                Vault.entries(w.optJSONArray("accounts") ?: JSONArray()),
+                w.optBoolean("autoLogin"), w.optString("loginStatus"), w.optBoolean("loginRunning"))
         }
         if (windows.isEmpty()) { clear(); return }
+        val started = windows.firstOrNull { w ->
+            w.mine && w.login && previous.none { it.id == w.id && it.mine && it.login }
+        }
         val fresh = windows.lastOrNull { w -> previous.none { it.id == w.id } }
-        if (windows.none { it.id == selected } || (fresh != null && !expanded)) select((fresh ?: windows.last()).id)
-        if (windows.any { it.id == selected && it.busy && !it.mine }) frame = null
+        if (started != null) select(started.id)
+        else if (windows.none { it.id == selected } || (fresh != null && !expanded)) select((fresh ?: windows.last()).id)
+        val current = windows.first { it.id == selected }
+        val before = previous.find { it.id == selected }
+        when {
+            current.requested && before?.requested != true -> expanded = false
+            before?.login == true && !current.login && !current.busy -> expanded = false
+            current.mine && !current.loginRunning && (before?.loginRunning == true || started != null) -> {
+                if (hidden) select(current.id)
+                expanded = true
+            }
+        }
+        if (current.busy && !current.mine) frame = null
     }
 
     fun decode(bytes: ByteArray): Frame? {
@@ -206,7 +227,7 @@ fun BrowserOverlay(top: Dp, bottom: Dp) {
                     }
                 }
                 val frame = Live.frame?.takeIf { it.id == w.id }
-                val controls = large && w.mine
+                val controls = large && w.mine && !w.loginRunning
                 var zoom by remember(w.id, large) { mutableFloatStateOf(1f) }
                 var pan by remember(w.id, large) { mutableStateOf(Offset.Zero) }
                 val area = if (large) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth()
@@ -252,11 +273,15 @@ fun BrowserOverlay(top: Dp, bottom: Dp) {
                     if (zoom > 1f) FilledTonalButton({ zoom = 1f; pan = Offset.Zero },
                         Modifier.align(Alignment.TopEnd).padding(6.dp)) { Text("1:1") }
                 }
+                if (w.loginStatus.isNotBlank()) {
+                    Text(w.loginStatus, Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = Color(0xffffd6a5))
+                }
                 if (large) {
                     if (controls) ControlBar(w)
-                    Button({ Live.send(if (w.mine) "release" else "take", w.id) },
+                    Button({ Live.send(if (controls) "release" else "take", w.id) },
                         Modifier.fillMaxWidth().padding(horizontal = 10.dp), enabled = !w.busy || w.mine) {
-                        Text(if (w.mine) "Return control to pi.lot" else "Take control")
+                        Text(if (controls) "Return control to pi.lot" else "Take control")
                     }
                 }
             }
@@ -300,7 +325,9 @@ fun LoginDialog(w: WindowInfo, close: () -> Unit) {
         title = { Text("Sign in to the website") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(w.origin, fontSize = 16.sp)
-                Text("Check the address. Your server sends your credentials directly to this website. If asked, tap Next in the live browser so pi.lot can fill in the password. Confirm the sign-in yourself.")
+                Text("Check the address. Your server sends your credentials directly to this website.")
+                Text(if (w.autoLogin) "I’ll sign in and continue automatically. I’ll ask if you need to verify your identity."
+                    else "Tap Next if asked, finish signing in and return control to pi.lot.")
                 w.accounts.forEach { account ->
                     FilledTonalButton({
                         Live.select(w.id)
@@ -315,6 +342,7 @@ fun LoginDialog(w: WindowInfo, close: () -> Unit) {
                 OutlinedTextField(user, { user = it }, label = { Text("Email or username") }, singleLine = true)
                 PasswordField(password) { password = it }
                 CheckOption("Save in pi.lot vault", rememberLogin) { rememberLogin = it }
+                if (w.autoLogin) Text(VAULT_REUSE_NOTICE, style = MaterialTheme.typography.bodySmall)
             }
         }, confirmButton = {
             TextButton({
@@ -324,7 +352,9 @@ fun LoginDialog(w: WindowInfo, close: () -> Unit) {
                     "remember" to rememberLogin)
                 password = ""
                 close()
-            }, enabled = password.isNotEmpty() && w.origin.startsWith("https://")) { Text("Fill in") }
+            }, enabled = password.isNotEmpty() && w.origin.startsWith("https://")) {
+                Text(if (w.autoLogin) "Sign in" else "Fill in")
+            }
         }, dismissButton = {
             TextButton({ Live.select(w.id); Live.expanded = true; Live.send("take", w.id); close() }) { Text("Take control") }
         })

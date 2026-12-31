@@ -5,14 +5,16 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
 import pytest
 
+pytest_asyncio = pytest.importorskip("pytest_asyncio")
 pytest.importorskip("playwright.async_api")
 pytest.importorskip("companion")
 from companion import Companion
-from companion.browser import Browser
+from companion.browser import Browser, LOGIN_FORM
+from companion.vault import Vault
 from pilot.app import PilotApp
 from pilot.config import Config
 
@@ -29,78 +31,168 @@ class Viewer:
             self.events.append(json.loads(value))
 
 
-def test_split_login(tmp_path):
-    from playwright.async_api import async_playwright
+@pytest_asyncio.fixture
+async def login_browser(tmp_path):
+    from playwright.async_api import Error, async_playwright
 
-    async def run():
-        async with async_playwright() as engine:
-            if not Path(engine.chromium.executable_path).exists():
-                pytest.skip("Chromium is not installed")
+    async with async_playwright() as engine:
+        try:
             browser = await engine.chromium.launch()
-            page = await browser.new_page()
-            viewer = Viewer()
-            vault = Mock()
-            live = Browser(tmp_path, SimpleNamespace(active=0, vault=vault))
-            win = live.register(page, "test", 0)
-            origin = "https://example.test"
-            credentials = dict(origin=origin, user="dummy", password="sample")
-            login = json.dumps(dict(op="login", id=win.id, remember=True, **credentials))
-            await page.route("**/*", lambda route: route.fulfill(content_type="text/html", body=(
-                '<input type=email id=identifierId><input type=password style="display:none">'
-                '<a href="/password">Weiter</a>' if route.request.url.endswith("/login")
-                else '<form><input type=password></form>')))
-            try:
-                win.login = True
-                await page.goto(origin + "/login")
-                await live.control(viewer, login)
-                assert await page.locator("#identifierId").input_value() == "dummy"
-                field = page.locator("[type=password]")
-                assert await field.input_value() == ""
-                vault.save.assert_not_called()
-                pending = win.pending_login
-                await page.click("a")
-                await asyncio.wait_for(pending, 5)
-                assert await field.input_value() == "sample"
-                assert win.owner is viewer and "sample" not in json.dumps(viewer.events)
-                vault.save.assert_called_once_with(origin, "dummy", "sample")
+        except Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Chromium is not installed")
+            raise
+        page = await browser.new_page()
+        viewer = Viewer()
+        live = Browser(tmp_path, SimpleNamespace(active=0, vault=Vault(tmp_path, tmp_path / "keys")))
+        win = live.register(page, "test", 0)
 
-                await page.set_content('<input autocomplete=username><input type=password hidden>')
-                vault.get.return_value = credentials
-                await live.control(viewer, json.dumps(dict(op="login", id=win.id, origin=origin, entry="saved")))
-                vault.get.assert_called_once_with("saved", origin)
-                pending = win.pending_login
-                await field.evaluate("e => e.hidden = false")
-                await asyncio.wait_for(pending, 5)
-                assert await field.input_value() == "sample"
+        async def control(op, **fields):
+            await live.control(viewer, json.dumps(dict(op=op, id=win.id, **fields)))
 
-                await page.set_content('<form><input type=email><input type=password></form>')
-                await live.control(viewer, json.dumps(dict(op="login", id=win.id, **credentials)))
-                assert await page.locator("[type=email]").input_value() == "dummy"
-                assert await field.input_value() == "sample"
+        await control("watch")
+        try:
+            yield live, win, viewer, control
+        finally:
+            await live.disconnect(viewer)
+            await browser.close()
 
-                await page.goto(origin + "/login")
-                await live.control(viewer, login)
-                pending = win.pending_login
-                await page.set_content('<form action="https://other.test"><input type=password></form>')
-                await asyncio.wait_for(pending, 5)
-                assert await field.input_value() == ""
-                vault.save.assert_called_once()
 
-                await page.goto(origin + "/login")
-                await live.control(viewer, login)
-                assert win.pending_login
-                await page.goto("https://other.test/password")
-                assert win.pending_login is None and await field.input_value() == ""
+@pytest.mark.asyncio
+async def test_google_sign_in_and_vault_reuse(login_browser):
+    live, win, viewer, control = login_browser
+    page = win.page
+    origin = "https://accounts.google.com"
+    requests = []
 
-                await page.goto(origin + "/login")
-                await live.control(viewer, login)
-                await live.control(viewer, json.dumps(dict(op="release", id=win.id)))
-                assert win.pending_login is None and win.owner is None
-            finally:
-                await live.disconnect(viewer)
-                await browser.close()
+    async def serve(route):
+        req = route.request
+        requests.append((req.url, req.post_data))
+        if req.url == origin + "/login":
+            # Google's name="action" submit button masks the form's action property.
+            body = """<form method=post action="/challenge/pwd">
+                <input id=identifierId name=identifier autocomplete=username>
+                <input name=hiddenPassword type=password style="display:none">
+                <button id=identifierNext name=action>Next</button></form>"""
+        elif req.url == origin + "/challenge/pwd":
+            body = """<form method=post action="/done"><input name=Passwd type=password>
+                <button id=passwordNext name=action>Weiter</button></form>"""
+        else:
+            body = "<h1>Inbox</h1>"
+        await route.fulfill(content_type="text/html", body=body)
 
-    asyncio.run(run())
+    await page.route("**/*", serve)
+    for saved in (False, True):
+        await page.goto(origin + "/login")
+        viewer.events.clear()
+        job = asyncio.create_task(live.handoff(win, True))
+        if not saved:
+            async with asyncio.timeout(4):
+                while not win.login:
+                    await asyncio.sleep(.02)
+            await control("login", origin=origin, user="dummy", password="sample", remember=True)
+        await asyncio.wait_for(job, 7)
+        assert page.url == origin + "/done"
+        assert not win.owner and win.released.is_set()
+        assert "identifier=dummy" in requests[-2][1] and "sample" not in requests[-2][1]
+        assert "Passwd=sample" in requests[-1][1]
+        assert "sample" not in json.dumps(viewer.events)
+        if saved:
+            assert not any(w["login"] and not w["busy"] for e in viewer.events for w in e.get("windows", []))
+        assert len(live.interactive.vault.list(origin)) == 1
+    assert len(requests) == 6
+
+
+@pytest.mark.asyncio
+async def test_manual_next_verification_and_multiple_accounts(login_browser):
+    live, win, viewer, control = login_browser
+    page = win.page
+    origin = "https://example.test"
+    vault = live.interactive.vault
+    vault.save(origin, "other", "other-secret")
+    key = vault.save(origin, "dummy", "sample")
+    await page.route("**/*", lambda route: route.fulfill(content_type="text/html", body="""
+        <input autocomplete=username><input type=password hidden>
+        <a onclick="document.querySelector('[type=password]').hidden=false">Next</a>"""))
+    await page.goto(origin)
+    job = asyncio.create_task(live.handoff(win, True))
+    async with asyncio.timeout(4):
+        while not win.login:
+            await asyncio.sleep(.02)
+    assert not win.owner
+    await control("login", origin=origin, entry=key)
+    await page.wait_for_function("document.querySelector('input').value === 'dummy'", timeout=3000)
+    field = page.locator("[type=password]")
+    assert await field.input_value() == ""
+    await page.click("a")
+    await page.wait_for_function("document.querySelector('[type=password]').value === 'sample'", timeout=3000)
+    await control("release")
+    assert win.owner is viewer
+    await page.set_content('<input autocomplete="one-time-code"><p>Enter code</p>')
+    await asyncio.sleep(2)
+    assert not job.done() and not win.login_running and "verification" in win.login_status
+    assert await page.locator("input").input_value() == ""
+    await page.set_content("<p>Signed in</p>")
+    await asyncio.wait_for(job, 4)
+    assert "sample" not in json.dumps(viewer.events)
+
+
+@pytest.mark.asyncio
+async def test_login_boundaries(login_browser):
+    live, win, viewer, control = login_browser
+    page = win.page
+    origin = "https://example.test"
+    await page.route("**/*", lambda route: route.fulfill(content_type="text/html", body="<input type=email>"))
+    await page.goto(origin)
+    await page.set_content('<form action="https://other.test"><input type=password></form>')
+    with pytest.raises(ValueError, match="No supported"):
+        await live.handoff(win, True)
+    assert not win.login and win.released.is_set()
+    for inputs in ['<form><input type=password><button formaction="https://other.test">Sign in</button></form>',
+                   '<input type=password autocomplete=new-password>', '<input type=password><input type=password>',
+                   '<input type=password autocomplete=one-time-code>']:
+        await page.set_content(inputs)
+        assert await page.evaluate(LOGIN_FORM, dict(origin=origin)) in ("unsafe", "challenge")
+
+    await page.set_content('<input type=email>')
+    job = asyncio.create_task(live.handoff(win, True))
+    async with asyncio.timeout(4):
+        while not win.login:
+            await asyncio.sleep(.02)
+    await control("login", origin=origin, user="dummy", password="sample", remember=True)
+    await page.wait_for_function("document.querySelector('input').value === 'dummy'", timeout=3000)
+    pending = win.pending_login
+    await page.goto("https://other.test/password")
+    await page.set_content("<input type=password>")
+    await asyncio.wait_for(pending, 3)
+    assert await page.locator("input").input_value() == ""
+    assert not live.interactive.vault.list()
+    await control("release")
+    await job
+
+
+@pytest.mark.asyncio
+async def test_combined_login_requires_safe_submission_and_respects_takeover(login_browser):
+    live, win, viewer, control = login_browser
+    page = win.page
+    origin = "https://example.test"
+    live.interactive.vault.save(origin, "dummy", "sample")
+    await page.route("**/*", lambda route: route.fulfill(content_type="text/html", body="""
+        <form method=get><input type=email><input type=password name=pass>
+        <button>Sign in</button></form>"""))
+    await page.goto(origin)
+    job = asyncio.create_task(live.handoff(win, True))
+    await page.wait_for_function("document.querySelector('[type=password]').value === 'sample'", timeout=3000)
+    assert await page.locator("[type=email]").input_value() == "dummy"
+    assert page.url == origin + "/" and win.owner is viewer
+    await control("take")
+    assert win.pending_login is None
+    await page.locator("[type=password]").evaluate("e => e.type = 'text'")
+    await control("release")
+    assert not job.done() and win.owner is viewer
+    await page.locator("[name=pass]").fill("")
+    await control("release")
+    await asyncio.wait_for(job, 2)
 
 
 async def exercise(tmp_path, cli):
@@ -154,20 +246,19 @@ async def exercise(tmp_path, cli):
         field = win.page.locator("[type=password]")
         assert await field.input_value() == ""
         await control("login", ident, origin="https://example.test", user="dummy", password="sample", remember=True)
-        assert await field.input_value() == "sample"
+        await win.page.wait_for_function("document.querySelector('[type=password]').value === 'sample'", timeout=3000)
         await control("release", ident)
         assert win.owner is viewer
         await field.fill("")
         await control("release", ident)
         result = await login
         assert result["ok"] and "sample" not in json.dumps([result, viewer.events])
-        entry, = adapter.interactive.vault.list("https://example.test")
+        assert len(adapter.interactive.vault.list("https://example.test")) == 1
         login = asyncio.create_task(call("request-login"))
         async with asyncio.timeout(5):
             while not win.login:
                 await asyncio.sleep(.02)
-        await control("login", ident, origin="https://example.test", entry=entry["id"])
-        assert await field.input_value() == "sample"
+        await win.page.wait_for_function("document.querySelector('[type=password]').value === 'sample'", timeout=3000)
         await field.fill("")
         await control("release", ident)
         assert (await login)["ok"]

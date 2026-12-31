@@ -45,7 +45,7 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: "login_vault",
     label: "pi.lot logins",
-    description: "For an exact HTTPS origin, look up accounts (no passwords), or propose saving/updating credentials explicitly supplied by the owner. Writes require owner approval. Do not copy passwords into replies. To use a login open the site with browser-control and run request-login; the owner chooses the account.",
+    description: "Look up accounts for the exact HTTPS sign-in origin without retrieving passwords. On the sign-in tab, browser-control request-login automatically uses one matching account. For multiple accounts, prompt the owner to choose. If none match, briefly explain why sign-in is needed and direct the owner to the secure pi.lot form before request-login. Never ask for or echo passwords in chat. Saving explicitly supplied credentials requires owner approval.",
     parameters: Type.Object({
       action: Type.Union([Type.Literal("lookup"), Type.Literal("save")]),
       origin: Type.String({ description: "Exact https://host[:port], no path" }),

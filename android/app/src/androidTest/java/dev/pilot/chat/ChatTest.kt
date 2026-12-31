@@ -1160,9 +1160,12 @@ class ChatTest {
 
     @Test fun rememberLoginRequiresExplicitChoice() {
         screen()
-        val w = WindowInfo("browser1", "Demo", "https://example.test", true, false, false, false, emptyList())
+        val w = WindowInfo("browser1", "Demo", "https://example.test", true, false, false, false, emptyList(),
+            autoLogin = true)
         rule.runOnIdle { Live.windows = listOf(w) }
+        rule.onNodeWithText("I need your sign-in details", substring = true).assertIsDisplayed()
         rule.onNodeWithText("Open").performClick()
+        rule.onNodeWithText("only saved account", substring = true).assertExists()
         rule.onNode(isToggleable()).assertIsOff()
         rule.onNodeWithText("Save in pi.lot vault").performClick()
         rule.onNode(isToggleable()).assertIsOn()
@@ -1171,7 +1174,7 @@ class ChatTest {
         rule.onNodeWithContentDescription("Show password").performClick()
         rule.onNodeWithText("test-only").assertExists()
         rule.onNodeWithContentDescription("Hide password").performClick()
-        rule.onNodeWithText("Fill in").performClick()
+        rule.onNodeWithText("Sign in").performClick()
         rule.runOnIdle {
             val sent = wire.sent.last()
             assertEquals("login", sent.getString("op"))
@@ -1181,5 +1184,33 @@ class ChatTest {
             assertTrue(Chat.lines.none { "test-only" in it.text })
             assertTrue(Chat.input.isEmpty())
         }
+    }
+
+    @Test fun savedLoginShowsProgressAndAllowsManualTakeover() {
+        screen()
+        val row = JSONObject().put("id", "browser1").put("origin", "https://example.test")
+            .put("name", "Demo").put("login", true).put("mine", true).put("busy", true)
+            .put("autoLogin", true).put("loginRunning", true).put("loginStatus", "Signing in…")
+        rule.runOnIdle { Live.update(JSONArray().put(row)) }
+        rule.onNodeWithText("Signing in…").assertIsDisplayed()
+        rule.onNodeWithText("Open").assertDoesNotExist()
+        rule.onNodeWithContentDescription("Resize").performClick()
+        rule.onNodeWithText("Return control to pi.lot").assertDoesNotExist()
+        rule.runOnIdle {
+            val done = JSONObject(row.toString()).put("login", false).put("busy", false).put("mine", false)
+                .put("loginRunning", false).put("loginStatus", "")
+            Live.update(JSONArray().put(done))
+            assertFalse(Live.expanded)
+            assertTrue(wire.sent.none { it.getString("op") == "release" || it.getString("op") == "login" })
+            Live.update(JSONArray().put(row))
+        }
+        rule.onNodeWithContentDescription("Resize").performClick()
+        rule.onNodeWithText("Take control").performClick()
+        rule.runOnIdle {
+            assertEquals("take", wire.sent.last().getString("op"))
+            Live.update(JSONArray().put(row.put("loginRunning", false).put("loginStatus", "Please verify your identity.")))
+        }
+        rule.onNodeWithText("Please verify your identity.").assertIsDisplayed()
+        rule.onNodeWithText("Return control to pi.lot").assertIsDisplayed()
     }
 }

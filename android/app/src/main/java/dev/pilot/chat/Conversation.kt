@@ -331,7 +331,7 @@ private fun BoxScope.Timeline(top: Dp, footer: Dp, dark: Boolean, pixel: Boolean
                 Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(if (w.login) Icons.Default.Lock else Icons.Default.TouchApp, null, tint = MaterialTheme.colorScheme.primary)
                     Column(Modifier.padding(horizontal = 10.dp).weight(1f)) {
-                        Text(if (w.login) "Sign-in requested" else "Browser confirmation", fontWeight = FontWeight.Bold)
+                        Text(w.requestText, fontWeight = FontWeight.Bold)
                         Text("#${Chat.active} · ${w.origin}", style = MaterialTheme.typography.bodySmall)
                     }
                     TextButton({

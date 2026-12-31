@@ -8,6 +8,8 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+LOGIN_FORM = Path(__file__).with_name("login.js").read_text(encoding="utf-8")
+
 
 class Window:
     def __init__(self, page, name, session):
@@ -19,6 +21,8 @@ class Window:
         self.login = False
         self.pending_login = None
         self.login_origin = None
+        self.login_status = ""
+        self.login_running = False
         self.verification = False
         self.denied = False
         self.released = asyncio.Event()
@@ -28,9 +32,11 @@ class Window:
         self.pointer = None
 
     def cancel_login(self):
-        if self.pending_login:
+        if self.pending_login and self.pending_login is not asyncio.current_task():
             self.pending_login.cancel()
-            self.pending_login = None
+        self.pending_login = None
+        self.login_running = False
+        self.login_status = ""
 
     def info(self):
         url = urlsplit(self.page.url)
@@ -94,8 +100,12 @@ class Browser:
         self.windows[win.id] = win
 
         def navigated(frame):
-            if frame == page.main_frame and win.pending_login and win.info()["origin"] != win.login_origin:
-                win.cancel_login()
+            if frame == page.main_frame and win.login and win.info()["origin"] != win.login_origin:
+                # Never resume filling after a trip through another site, even if it redirects back.
+                win.login_origin = None
+                if win.owner is None:
+                    win.denied = True
+                    win.released.set()
             self.update()
 
         page.on("framenavigated", navigated)
@@ -207,11 +217,27 @@ class Browser:
     async def handoff(self, win, login):
         if not self.viewers:
             raise ValueError("Open pi.lot before requesting control.")
-        if not win.released.is_set() or (login and not win.page.url.startswith("https://")):
-            raise ValueError("Check page and current control owner")
-        win.login, win.verification, win.denied = login, not login, False
-        win.released.clear()
-        self.update()
+        async with win.lock:
+            if not win.released.is_set() or (login and not win.page.url.startswith("https://")):
+                raise ValueError("Check page and current control owner")
+            saved = None
+            if login:
+                origin = win.info()["origin"]
+                # Do not ask for secrets on a landing page or an account chooser.
+                await self.wait_for_login(win, origin)
+                if not self.viewers or win.session != self.active:
+                    raise ValueError("Open this session in pi.lot to sign in.")
+                win.login_origin = origin
+                accounts = self.interactive.vault.list(origin) if self.interactive else []
+                if len(accounts) == 1:
+                    saved = self.interactive.vault.get(accounts[0]["id"], origin)
+            win.login, win.verification, win.denied = login, not login, False
+            win.released.clear()
+            if saved:
+                viewer = next((ws for ws, state in self.viewers.items() if state["watch"] == win.id),
+                              next(iter(self.viewers)))
+                self.start_login(win, viewer, saved)
+            self.update()
         try:
             await asyncio.wait_for(win.released.wait(), 300)
         finally:
@@ -222,6 +248,33 @@ class Browser:
             self.update()
         if win.denied or win.page.is_closed():
             raise ValueError("Handoff cancelled. Ask the owner before retrying.")
+
+    async def login_state(self, win, origin):
+        from playwright.async_api import Error
+        try:
+            return await win.page.evaluate(LOGIN_FORM, dict(origin=origin))
+        except Error as exc:
+            # Only retry inspection during a navigation, never repeat a submission.
+            if "Execution context was destroyed" in str(exc):
+                return "waiting"
+            raise
+
+    async def wait_for_login(self, win, origin):
+        for _ in range(20):
+            if win.info()["origin"] != origin or win.page.is_closed():
+                break
+            state = await self.login_state(win, origin)
+            if state in ("username", "password"):
+                return
+            if state == "challenge":
+                raise ValueError("Verification required. Use request-control on this page.")
+            if state == "rejected":
+                raise ValueError("Sign-in was rejected by the website. Check the message and do not retry.")
+            if state == "unsafe":
+                break
+            await asyncio.sleep(.25)
+        raise ValueError("No supported sign-in form here. Check the tab and open the actual HTTPS sign-in "
+                         "page before requesting login. For manual sign-in use request-control.")
 
     async def needs_user(self, win):
         try:
@@ -302,8 +355,9 @@ class Browser:
                 for w in self.windows.values():
                     if w.session != self.active:
                         continue
-                    info = dict(w.info(), mine=w.owner is ws)
-                    if w.login and self.interactive and info["origin"].startswith("https://"):
+                    info = dict(w.info(), mine=w.owner is ws, autoLogin=True,
+                                loginStatus=w.login_status, loginRunning=w.login_running)
+                    if w.login and not w.owner and self.interactive and info["origin"] == w.login_origin:
                         try:
                             info["accounts"] = self.interactive.vault.list(info["origin"])
                         except Exception:
@@ -372,10 +426,17 @@ class Browser:
             async with win.lock:
                 if win.session != self.active or (win.owner and win.owner is not ws):
                     raise ValueError()
-                if op == "login" and (not win.login or win.info()["origin"] != data["origin"]):
+                if op == "login" and (not win.login or win.info()["origin"] != data["origin"]
+                                      or win.login_origin != data["origin"]):
                     await ws.send('{"browserError":"The site has changed. Check the address again."}')
                     return
-                if op in ("take", "login"):
+                if op == "login":
+                    if data.get("entry"):
+                        data = self.interactive.vault.get(data["entry"], data["origin"])
+                    self.start_login(win, ws, data)
+                    return
+                if op == "take":
+                    win.cancel_login()
                     win.owner = ws
                     win.released.clear()
                     self.update()
@@ -383,14 +444,8 @@ class Browser:
                     raise ValueError()
                 page = win.page
                 if op == "release":
-                    win.cancel_login()
-                    if await page.locator('input[type=password]').evaluate_all("(els) => els.some(e => e.value)"):
+                    if not await self.release(win):
                         await ws.send('{"browserError":"Sign in or clear the password field first."}')
-                        return
-                    win.owner = None
-                    win.login = win.verification = False
-                    win.released.set()
-                    self.update()
                 elif op == "click":
                     await self.cursor(win, float(data["x"]), float(data["y"]), True)
                     await page.mouse.click(float(data["x"]), float(data["y"]))
@@ -400,71 +455,93 @@ class Browser:
                     await page.keyboard.insert_text(data["text"])
                 elif op == "key" and data["key"] in ("Enter", "Backspace", "Tab"):
                     await page.keyboard.press(data["key"])
-                elif op == "login":
-                    win.cancel_login()
-                    if data.get("entry"):
-                        data = self.interactive.vault.get(data["entry"], data["origin"])
-                    result = await page.evaluate(FILL_LOGIN, data)
-                    if result == "username":
-                        win.login_origin = data["origin"]
-                        win.pending_login = asyncio.create_task(self.finish_login(win, ws, data))
-                        await ws.send('{"browserError":"Username filled in. Tap Next to fill in the password."}')
-                    elif not result:
-                        await ws.send('{"browserError":"No matching form found. Sign in using the live browser."}')
-                    else:
-                        await self.remember_login(ws, data)
         except Exception:
             await ws.send('{"browserError":"Browser action failed. Check the browser window and who has control."}')
 
-    async def remember_login(self, ws, data):
-        if data.get("remember") is True and self.interactive:
-            self.interactive.vault.save(data["origin"], data["user"], data["password"])
-            await ws.send('{"browserError":"Login saved to the vault."}')
+    async def release(self, win):
+        if await win.page.locator('input[type=password], input[autocomplete~="current-password"], input[data-pilot-password]').evaluate_all(
+                "(els) => els.some(e => e.value)"):
+            return False
+        win.cancel_login()
+        win.owner = None
+        win.login = win.verification = False
+        win.released.set()
+        self.update()
+        return True
+
+    def progress(self, win, message, running=False):
+        if (win.login_status, win.login_running) != (message, running):
+            win.login_status, win.login_running = message, running
+            self.update()
+
+    def start_login(self, win, ws, data):
+        win.cancel_login()
+        win.owner = ws
+        self.progress(win, "Signing in…", True)
+        win.pending_login = asyncio.create_task(self.finish_login(win, ws, data))
 
     async def finish_login(self, win, ws, data):
+        origin = data["origin"]
+        last = None
+        empty_since = None
+        submitted_at = None
+        deadline = time.monotonic() + 90
         try:
-            await win.page.wait_for_selector('input[type=password]:visible:enabled:not([readonly])', timeout=90000)
-            async with win.lock:
-                if win.owner is not ws or not win.login or win.session != self.active:
-                    return
-                if await win.page.evaluate(FILL_LOGIN, dict(data, passwordOnly=True)):
-                    await self.remember_login(ws, data)
-                    return
+            while time.monotonic() < deadline:
+                async with win.lock:
+                    if win.owner is not ws or not win.login or win.session != self.active:
+                        break
+                    if last != "password" and win.login_origin != origin:
+                        self.progress(win, "The sign-in address changed. Check it before continuing manually.")
+                        return
+                    state = await self.login_state(win, origin)
+                    if state == "rejected" and await self.release(win):
+                        return
+                    if state == "challenge":
+                        self.progress(win, "Please complete the verification in the browser.")
+                    elif state == "unsafe":
+                        self.progress(win, "Check the sign-in page and finish manually.")
+                        break
+                    elif state == "empty" and last == "password":
+                        # Wait through redirects and temporary blank states between steps.
+                        if empty_since is None:
+                            empty_since = time.monotonic()
+                        elif time.monotonic() - empty_since >= 1.5 and await self.release(win):
+                            return
+                    elif state == last and submitted_at and time.monotonic() - submitted_at > 6:
+                        self.progress(win, "Check the sign-in details or follow the instructions on the page.")
+                    elif state in ("username", "password") and state != last and last != "password":
+                        if win.login_origin != origin or win.session != self.active:
+                            break
+                        args = dict(origin=origin, user=data["user"], step=state)
+                        if state == "password":
+                            args["password"] = data["password"]
+                        result = await win.page.evaluate(LOGIN_FORM, args)
+                        if result == "account":
+                            self.progress(win, "A different account is selected. Please check the account.")
+                            break
+                        if result not in ("filled", "submitted"):
+                            break
+                        last = state
+                        if last == "password" and data.get("remember") is True and self.interactive:
+                            self.interactive.vault.save(origin, data["user"], data["password"])
+                            await ws.send('{"browserError":"Login saved to the vault."}')
+                        if result == "filled":
+                            submitted_at = None
+                            self.progress(win, "Tap Next in the browser." if last == "username"
+                                          else "Confirm sign-in in the browser.")
+                        else:
+                            submitted_at = time.monotonic()
+                            self.progress(win, "Waiting for the password page…" if last == "username"
+                                          else "Checking sign-in…", True)
+                    if state != "empty":
+                        empty_since = None
+                await asyncio.sleep(.25)
         except Exception:
+            # Browser exceptions can contain form data. Keep them out of the chat and logs.
             pass
         finally:
             if win.pending_login is asyncio.current_task():
                 win.pending_login = None
-        if win.owner is ws and ws in self.viewers:
-            await ws.send('{"browserError":"Please finish signing in manually in the live browser."}')
-
-
-FILL_LOGIN = """({origin, user, password, passwordOnly}) => {
-    if (location.protocol !== 'https:' || location.origin !== origin) return false;
-    const visible = e => e.checkVisibility({visibilityProperty:true, opacityProperty:true}) &&
-        e.offsetWidth && e.offsetHeight && !e.matches(':disabled') && !e.readOnly;
-    const safe = e => e.isConnected && visible(e) && location.origin === origin &&
-        (!e.form || new URL(e.form.action).origin === origin);
-    const fields = [...document.querySelectorAll('input')].filter(visible);
-    const passwords = fields.filter(e => e.type === 'password');
-    if (passwords.length > 1 || (passwordOnly && !passwords.length)) return false;
-    const p = passwords[0];
-    if (p && (!safe(p) || /new-password|one-time-code/.test(p.autocomplete) || (passwordOnly && p.value))) return false;
-    const candidates = fields.filter(e => (!p || e.form === p.form) &&
-        ['email','text','tel'].includes(e.type) && e.autocomplete !== 'one-time-code');
-    const named = candidates.filter(e => e.type === 'email' ||
-        /username|email|identifier|login|user/i.test([e.autocomplete, e.name, e.id].join(' ')));
-    const users = named.length ? named : candidates;
-    const u = users.length === 1 ? users[0] : null;
-    const set = (e,v) => {
-        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,v);
-        e.dispatchEvent(new Event('input',{bubbles:true}));
-        e.dispatchEvent(new Event('change',{bubbles:true}));
-    };
-    if (!p && (!user || !u || !named.length || !safe(u))) return false;
-    if (!passwordOnly && u) set(u,user);
-    if (!p) return 'username';
-    if (!safe(p) || p.type !== 'password') return false;
-    set(p,password);
-    return true;
-}"""
+                if win.login_running or time.monotonic() >= deadline:
+                    self.progress(win, "Please finish signing in manually, then return control to pi.lot.")
