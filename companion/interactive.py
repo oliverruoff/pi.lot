@@ -7,6 +7,8 @@ import secrets
 import time
 
 from .vault import Vault, https_origin
+from . import google_api
+from .google_auth import GoogleAuth, GoogleAuthError
 
 
 class Interactive:
@@ -15,6 +17,7 @@ class Interactive:
         self.db = transport.db
         self.vault = Vault(Path(transport.bridge.cfg.data_dir),
                            Path(os.getenv("PILOT_KEY_DIR", "/var/lib/pilot-keys")))
+        self.google = GoogleAuth(self.vault)
         self.pending = {}
         self.db.execute("""CREATE TABLE IF NOT EXISTS views (
             id TEXT PRIMARY KEY, path TEXT, title TEXT, format TEXT, mode TEXT,
@@ -58,6 +61,22 @@ class Interactive:
         path = self.transport.bridge.sessions.get(session)
         if not path:
             raise ValueError("Unknown session")
+        if args["command"] == "google":
+            action = args["action"]
+            if action == "status":
+                status = self.google.status()
+                return dict(configured=bool(status.pop("clientId")), **status)
+            if action not in google_api.REQUIRED_SCOPE:
+                raise ValueError("Unsupported Google action")
+            try:
+                token = await self.google.access_token(google_api.REQUIRED_SCOPE[action])
+                if action == "gmail-send":
+                    args["sender"] = self.google.status()["email"]
+                return await google_api.execute(args, token)
+            except (GoogleAuthError, google_api.GoogleAPIError):
+                raise
+            except Exception:
+                raise ValueError("Google request failed. Check the connection and permissions.") from None
         if args["command"] == "render_ui":
             content, title = args["content"], args["title"]
             if (not content or len(content) > 65536 or not title or len(title) > 80
@@ -100,6 +119,23 @@ class Interactive:
 
     async def control(self, ws, data):
         op = data["op"]
+        if op in ("googleStatus", "googleConnect", "googleDisconnect"):
+            reply = {}
+            try:
+                if op == "googleConnect":
+                    await self.google.connect(data["code"], data["scopes"])
+                elif op == "googleDisconnect":
+                    await self.google.disconnect()
+            except GoogleAuthError as error:
+                reply["googleError"] = str(error)
+            except Exception:
+                reply["googleError"] = "Google connection failed. Try again."
+            try:
+                reply["google"] = self.google.status()
+            except GoogleAuthError as error:
+                reply.update(google={}, googleError=str(error))
+            await ws.send(json.dumps(reply))
+            return
         if op == "closeView":
             self.close(data["id"])
             return

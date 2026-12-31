@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -704,6 +705,55 @@ def test_vault_keeps_distinct_https_origins_separate():
     for bad in ["https://example.test?", "https://exa\x00mple.test", "https://[::1]other.test"]:
         with pytest.raises(ValueError):
             https_origin(bad)
+
+
+@pytest.mark.asyncio
+async def test_google_from_admin_import_to_paired_app_and_agent(paired, tmp_path, monkeypatch):
+    from companion import google_auth, google_api
+    from companion.__main__ import configure_google
+
+    ui = paired.interactive
+    monkeypatch.setattr(ui.vault, "keys", tmp_path / "keys")
+    ui.google = google_auth.GoogleAuth(ui.vault)
+    monkeypatch.setenv("PILOT_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("PILOT_KEY_DIR", str(ui.vault.keys))
+    with pytest.raises(ValueError, match="Web application"):
+        configure_google(io.StringIO('{"installed":{"client_secret":"wrong-client"}}'))
+    client = "123-test.apps.googleusercontent.com"
+    configure_google(io.StringIO(json.dumps({"web": {"client_id": client, "client_secret": "app-secret"}})))
+    ws = AsyncMock()
+
+    async def app(op, **params):
+        await paired.packet(ws, json.dumps(dict(op=op, **params)).encode())
+        return json.loads(ws.send.call_args.args[0])
+
+    async def agent(action, path="third.jsonl"):
+        reader, writer = AsyncMock(), Mock()
+        reader.readline.return_value = json.dumps(dict(command="google", action=action, sessionFile=path)).encode()
+        await paired.browser.skill(reader, writer)
+        return json.loads(writer.write.call_args.args[0])
+
+    assert (await app("googleStatus"))["google"]["clientId"] == client
+    responses = AsyncMock(side_effect=[
+        dict(access_token="access-secret", refresh_token="refresh-secret", expires_in=3600,
+             scope="https://www.googleapis.com/auth/calendar.events.readonly"),
+        dict(sub="123", email="owner@example.test", email_verified=True), None])
+    monkeypatch.setattr(google_auth, "_request", responses)
+    reply = await app("googleConnect", code="code-secret", scopes=["calendarRead", "gmailRead"])
+    assert reply["google"]["scopes"] == ["calendarRead"]
+    status = await agent("status")
+    assert status["connected"] and status["configured"] and "clientId" not in status
+    assert not (await agent("status", "foreign.jsonl"))["ok"]
+    execute = AsyncMock(return_value={"items": []})
+    monkeypatch.setattr(google_api, "execute", execute)
+    assert not (await agent("gmail-read"))["ok"]
+    execute.assert_not_awaited()
+    assert (await agent("calendar-list")) == {"ok": True, "items": []}
+    assert execute.await_args.args[1] == "access-secret"
+    assert not (await app("googleDisconnect"))["google"]["connected"]
+    assert not (await agent("calendar-list"))["ok"]
+    assert "secret" not in str(ws.send.call_args_list) + str(status)
+    assert not paired.db.execute("SELECT id FROM messages").fetchall()
 
 
 @pytest.mark.asyncio

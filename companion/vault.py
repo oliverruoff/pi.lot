@@ -38,7 +38,9 @@ class Vault:
         from cryptography.fernet import Fernet
 
         key = self.keys / "vault.key"
-        if not key.exists() and not self.path.exists():
+        # A missing key volume must never silently replace the key for either store.
+        if not key.exists() and not any(self.path.with_name(name).exists()
+                                        for name in ("companion-vault.bin", "companion-google.bin")):
             self.keys.mkdir(mode=0o700, parents=True, exist_ok=True)
             with os.fdopen(os.open(key, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
                 stream.write(Fernet.generate_key())

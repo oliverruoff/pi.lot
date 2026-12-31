@@ -161,6 +161,8 @@ private fun PilotHeader(chrome: Color, ink: Color, sessions: () -> Unit, menu: (
                 DropdownMenuItem({ Text("Appearance") }, { expanded = false; menu("style") }, leadingIcon = { Icon(Icons.Default.Palette, null) })
                 DropdownMenuItem({ Text("Notifications") }, { expanded = false; menu("alerts") },
                     leadingIcon = { Icon(Icons.Default.Notifications, null) })
+                DropdownMenuItem({ Text("Google account") }, { expanded = false; menu("google") },
+                    leadingIcon = { Icon(Icons.Default.AccountCircle, null) }, enabled = Chat.online)
                 DropdownMenuItem({ Text("Password vault") }, { expanded = false; openVault() },
                     leadingIcon = { Icon(Icons.Default.Lock, null) }, enabled = Chat.online)
                 DropdownMenuItem({ Text("Sessions") }, { expanded = false; sessions() }, leadingIcon = { Icon(Icons.Default.Forum, null) })
@@ -510,6 +512,7 @@ fun Conversation(forget: () -> Unit) {
         text = { androidx.compose.foundation.text.selection.SelectionContainer { Text(Chat.notice) } },
         confirmButton = { TextButton({ Chat.notice = "" }) { Text("OK") } })
     if (dialog == "cronjobs") CronjobsDialog { dialog = "" }
+    if (dialog == "google") GoogleAccountDialog { dialog = "" }
     if (dialog == "alerts") AlertsDialog { dialog = "" }
     if (dialog == "commands") CommandMenu({ dialog = "" }) { choose(it, false) }
     if (dialog == "style") AlertDialog(onDismissRequest = { dialog = "" }, title = { Text("Appearance") },

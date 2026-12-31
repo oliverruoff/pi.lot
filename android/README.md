@@ -1,16 +1,16 @@
-# pi.lot for Android · 0.4.3 preview (version code 16)
+# pi.lot for Android · 0.5.0 preview (version code 17)
 
 The Android app connects directly to your pi.lot backend. No Telegram account,
 bot token or chat ID is needed.
 
 ## Install the app
 
-Choose the **0.4.3** download for your phone (Android 9 or later).
+Choose the **0.5.0** download for your phone (Android 9 or later).
 
 | Your installation | Download |
 |---|---|
-| New install, 0.3.9 or the standard 0.4.1/0.4.2 APK | [Download pi.lot 0.4.3](https://github.com/oliverruoff/pi.lot/raw/refs/heads/main/android/dist/pi.lot-0.4.3.apk) |
-| 0.4.0 or the 0.4.0-compatible 0.4.1/0.4.2 APK | [Download the 0.4.0-compatible update](https://github.com/oliverruoff/pi.lot/raw/refs/heads/main/android/dist/pi.lot-0.4.3-from-0.4.0.apk) |
+| New install, 0.3.9 or a standard 0.4.x APK | [Download pi.lot 0.5.0](https://github.com/oliverruoff/pi.lot/raw/refs/heads/main/android/dist/pi.lot-0.5.0.apk) |
+| 0.4.0 or any update marked `from-0.4.0` | [Download the 0.4.0-compatible update](https://github.com/oliverruoff/pi.lot/raw/refs/heads/main/android/dist/pi.lot-0.5.0-from-0.4.0.apk) |
 
 Open the APK and tap **Install** or **Update**. Both files contain the same
 app. The 0.4.0 preview used a different signing key, so Android requires
@@ -28,6 +28,69 @@ Use JDK 17 and Android SDK 35 with `ANDROID_HOME` set. From `android/` run
 The APK is in `app/build/outputs/apk/preview/app-preview.apk`. This minified,
 non-debuggable preview uses your local debug signing key. Keep that key
 for updates to your own builds.
+
+## Google
+
+After pairing, open **Menu → Google account**. Review the permissions, tap
+**Connect** and choose your account in Google's Android dialog. Reading Gmail
+and calendar events is preselected. Sending mail, editing events, contacts and
+Drive files are optional. The connected address and granted permissions appear
+in the app. Try asking “What meetings do I have tomorrow?”
+
+Use **Reconnect** to apply changed permissions. **Disconnect** removes the
+local grant and asks Google to revoke it. To switch accounts, disconnect first.
+Each pi.lot server connects to one account shared by its owner’s sessions.
+Keep different owners on separate servers with separate workspaces and keys.
+Only connect a trusted server. It can act while your phone is offline. Google
+Drive access covers files created by or authorized for pi.lot.
+
+### One-time server setup
+
+Use a dedicated [Google Cloud project](https://console.cloud.google.com/projectcreate).
+You can use the same project for multiple private instances.
+
+1. Enable the [Gmail](https://console.cloud.google.com/apis/library/gmail.googleapis.com),
+   [Calendar](https://console.cloud.google.com/apis/library/calendar-json.googleapis.com),
+   [Drive](https://console.cloud.google.com/apis/library/drive.googleapis.com) and
+   [People](https://console.cloud.google.com/apis/library/people.googleapis.com)
+   APIs for the services you want.
+2. Set up [Google Auth Platform](https://console.cloud.google.com/auth/overview)
+   with the app name and support email. For personal accounts choose **External**.
+   In **Testing**, add each account under **Audience → Test users**.
+   [Google's seven-day limit](https://developers.google.com/identity/protocols/oauth2#expiration)
+   applies to refresh tokens in external testing. Reconnect when required.
+3. Under **Data Access** declare `openid`, `userinfo.email` and the scopes you
+   offer under `https://www.googleapis.com/auth/`: `gmail.readonly`, `gmail.send`,
+   `calendar.events.readonly`, `calendar.events`, `drive.file` and `contacts.readonly`.
+4. In [Clients](https://console.cloud.google.com/auth/clients), create an **Android**
+   client for package `dev.pilot.chat` with the signing certificate SHA-1 below.
+   Create both if your phones use different builds. For a self-built APK use
+   your own signing certificate. See [Google's Android instructions](https://developer.android.com/identity/authorization).
+
+   | APK | Certificate SHA-1 |
+   |---|---|
+   | Standard | `60:14:AE:92:CD:E2:71:FD:FE:F0:6D:B5:CE:E2:CC:06:13:E0:F4:4B` |
+   | from-0.4.0 | `71:E2:ED:B5:E5:9C:67:B3:BC:B9:FA:28:0E:F8:BB:AA:18:6B:53:78` |
+
+5. In that same project create a **Web application** client for the server.
+   Leave redirect URIs and JavaScript origins empty. Download its JSON privately.
+   Import it into each running companion container, changing the filename
+   and container name as needed. Keep this file outside the repository and
+   agent workspace. Never paste the contents into chat.
+
+   ```sh
+   docker exec -i pi-lot python -m companion google-setup < client_secret.json
+   ```
+
+Reopen **Google account** on the phone. No server restart or public callback
+URL is needed. The server stores its credentials and tokens encrypted in
+`companion-google.bin` using the instance's vault key. The agent receives
+requested results through the companion. Message contents and calendar data
+used in the conversation may appear in chat history.
+
+An existing IMAP app password remains independent. Once OAuth works, remove
+the old Gmail settings from your deployment, recreate the container and revoke
+the old app password in Google if you no longer need it.
 
 ## Connect over Tailscale
 

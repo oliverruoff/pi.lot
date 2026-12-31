@@ -229,6 +229,64 @@ class ChatTest {
         rule.onNodeWithText("Close").performClick()
     }
 
+    @Test fun googlePermissionsAndDisconnectAreExplicit() {
+        screen()
+        rule.onNodeWithContentDescription("Menu").performClick()
+        rule.onNodeWithText("Google account").performClick()
+        val status = JSONObject().put("clientId", "test.apps.googleusercontent.com").put("connected", false)
+        rule.runOnIdle {
+            assertEquals("googleStatus", wire.sent.last().getString("op"))
+            Chat.google = JSONObject().put("google", status)
+        }
+        val gmail = rule.onNodeWithText("Read Gmail messages")
+        val events = rule.onNodeWithText("Read calendar events")
+        gmail.assertIsOn()
+        events.assertIsOn()
+        rule.onNodeWithText("Send email").assertIsOff()
+        rule.onNodeWithText("Read contacts").assertIsOff()
+        gmail.performScrollTo().performClick()
+        events.performScrollTo().performClick()
+        rule.onNodeWithText("Connect").assertIsNotEnabled()
+        rule.onNodeWithText("Create, edit and delete events").performScrollTo().performClick()
+        events.assertIsOn().assertIsNotEnabled()
+        rule.onNodeWithText("Connect").assertIsEnabled()
+        rule.runOnIdle {
+            Chat.google = JSONObject().put("google", JSONObject(status.toString()).put("connected", true)
+                .put("email", "sample@example.test").put("scopes", JSONArray().put("gmailRead")))
+        }
+        gmail.assertIsOn()
+        events.assertIsOff()
+        rule.onNodeWithText("Reconnect").assertIsEnabled()
+        rule.onNodeWithText("Disconnect").performScrollTo().performClick()
+        rule.onNodeWithText("Cancel").performClick()
+        rule.runOnIdle { assertFalse(wire.sent.any { it.optString("op") == "googleDisconnect" }) }
+        rule.onNodeWithText("Disconnect").performClick()
+        rule.onNodeWithText("Disconnect account").performClick()
+        rule.runOnIdle {
+            assertEquals("googleDisconnect", wire.sent.last().getString("op"))
+            assertFalse(wire.sent.any { it.optString("op") == "message" })
+        }
+    }
+
+    @Test fun googleSetupShowsInstructionsInsteadOfAskingForSecrets() {
+        screen()
+        rule.onNodeWithContentDescription("Menu").performClick()
+        rule.onNodeWithText("Google account").performClick()
+        rule.runOnIdle { Chat.google = JSONObject().put("google", JSONObject().put("clientId", "")) }
+        rule.onNodeWithText("Open setup guide").assertIsDisplayed()
+        rule.onNodeWithText("Connect").assertDoesNotExist()
+    }
+
+    @Test fun googleRequestsOnlySelectedAccess() {
+        val request = googleRequest("test.apps.googleusercontent.com", "sample@example.test", setOf("gmailRead", "drive"))
+        assertTrue(request.isOfflineAccessRequested)
+        assertTrue(request.optOutIncludingGrantedScopes)
+        assertEquals("sample@example.test", request.account?.name)
+        assertEquals(setOf("openid", "https://www.googleapis.com/auth/userinfo.email",
+            "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/drive.file"),
+            request.requestedScopes.map { it.scopeUri }.toSet())
+    }
+
     @Test fun commandsAndStatus() {
         screen()
         rule.onAllNodesWithText("#4").assertCountEquals(3)

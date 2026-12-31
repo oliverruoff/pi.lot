@@ -73,6 +73,7 @@ object Chat {
     }
     var questions by mutableStateOf(mapOf<Int, Question>())
     var cronjobs by mutableStateOf<JSONObject?>(null)
+    var google by mutableStateOf<JSONObject?>(null)
     var notice by mutableStateOf("")
     var scrollEpoch by mutableIntStateOf(0)
     private var sequence = 0L
@@ -167,6 +168,7 @@ object Chat {
         lines = lines.filterNot { it.role == "draft" }
         questions = emptyMap()
         cronjobs = null
+        google = null
         notice = ""
         Live.clear()
         Vault.clear()
@@ -322,6 +324,7 @@ class ChatService : Service() {
                 return
             }
             data.has("cronjobs") -> { Chat.cronjobs = data; return }
+            data.has("google") || data.has("googleError") -> { Chat.google = data; return }
             data.has("cursor") -> return Live.cursor(data)
             data.has("fileEvent") -> return Attachments.event(this, data)
             data.has("vaultEntries") || data.has("vaultSecret") -> return Vault.receive(data)

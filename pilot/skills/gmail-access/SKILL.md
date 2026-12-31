@@ -1,12 +1,13 @@
 ---
 name: gmail-access
-description: Search, read, and download attachments from Gmail messages using Gmail IMAP with an app password. Use when the user asks to find emails, inspect Gmail message contents, check unread mail, or save mail attachments.
+description: Legacy Gmail IMAP search, reading and attachments for an existing app-password configuration. Prefer google-workspace for connected Google accounts.
 compatibility: Self-contained skill. Requires Python 3, network access to Gmail IMAP, and Gmail IMAP enabled with an app password.
 ---
 
 # Gmail Access
 
-Use this skill to search and read Gmail through IMAP. It is standalone and does not depend on project code.
+Use existing IMAP credentials only when Google OAuth is unconfigured or the
+owner explicitly requests IMAP. Never bypass a declined or revoked permission.
 
 ## Configuration
 

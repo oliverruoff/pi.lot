@@ -158,7 +158,7 @@ class Browser:
     async def skill(self, reader, writer):
         try:
             args = json.loads(await asyncio.wait_for(reader.readline(), 5))
-            tool = args["command"] in ("render_ui", "login_vault")
+            tool = args["command"] in ("render_ui", "login_vault", "google")
             closing = args["command"] in ("close", "close-session")
             path = args.get("sessionFile")
             session = self.interactive.session(path) if self.interactive and path else 0

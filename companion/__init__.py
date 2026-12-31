@@ -439,7 +439,7 @@ class Companion:
             snapshot = self.interactive.snapshot()
             snapshot["queuedPrompts"] = list(self.queued_prompts.values())
             return await ws.send(json.dumps(snapshot))
-        if op.startswith("vault") or op in ("closeView", "approveVault"):
+        if op.startswith("vault") or op in ("closeView", "approveVault", "googleStatus", "googleConnect", "googleDisconnect"):
             return await self.interactive.control(ws, data)
         if op in ("fileInfo", "download", "cancelDownload"):
             return await self.downloads.request(ws, self.bridge.bot, data)

@@ -16,15 +16,19 @@ commands and respond in chat. If sign-in requires the owner, ask them to open pi
 
 ### Signing in
 
+For Google mail, events, contacts and files use the `google-workspace` skill
+first. Direct the owner to **Menu → Google account** for missing grants.
+Never use browser credentials to work around a declined Google permission.
+
 1. Reuse the current browser session and check access to the requested service
-   first. For Gmail or Calendar, follow **Sign in** to `https://accounts.google.com`.
+   first.
    Check `windows` for a new tab. On an account chooser, select the requested
    account or let the owner choose if unclear. Wait for a username or password field.
 2. Use `login_vault` with `action=lookup` for the exact HTTPS sign-in origin.
    One matching account is used automatically. For multiple matches, tell
    the owner to choose an account in pi.lot. With no match, write a short
    message in their language **before** `request-login`, e.g. “To open your
-   inbox, I need your Google sign-in. Please enter it in the secure pi.lot
+   dashboard, I need your sign-in. Please enter it in the secure pi.lot
    form. I'll continue automatically.” Never request credentials in chat,
    read input values, search files for browser passwords, or collect secrets via `render_ui`.
 3. Run `--page ID request-login` once on the actual sign-in tab. pi.lot
