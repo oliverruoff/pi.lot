@@ -158,10 +158,28 @@ fun VaultDialog() {
 }
 
 @Composable
-fun PasswordField(value: String, change: (String) -> Unit) {
-    OutlinedTextField(value, change, label = { Text("Password") }, singleLine = true,
+fun PasswordField(
+    value: String,
+    modifier: Modifier = Modifier,
+    label: String? = "Password",
+    placeholder: String? = null,
+    colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
+    change: (String) -> Unit
+) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(value.isEmpty()) { if (value.isEmpty()) visible = false }
+    val description = label?.lowercase() ?: "input"
+    OutlinedTextField(value, change, modifier, singleLine = true, colors = colors,
+        label = label?.let { { Text(it) } },
+        placeholder = placeholder?.let { { Text(it) } },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-        visualTransformation = PasswordVisualTransformation())
+        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
+        trailingIcon = {
+            IconButton({ visible = !visible }) {
+                if (visible) Icon(Icons.Default.VisibilityOff, "Hide $description")
+                else Icon(Icons.Default.Visibility, "Show $description")
+            }
+        })
 }
 
 @Composable

@@ -17,6 +17,8 @@ class Window:
         self.id = secrets.token_hex(6)
         self.owner = None
         self.login = False
+        self.pending_login = None
+        self.login_origin = None
         self.verification = False
         self.denied = False
         self.released = asyncio.Event()
@@ -24,6 +26,11 @@ class Window:
         self.lock = asyncio.Lock()
         self.touched = time.monotonic()
         self.pointer = None
+
+    def cancel_login(self):
+        if self.pending_login:
+            self.pending_login.cancel()
+            self.pending_login = None
 
     def info(self):
         url = urlsplit(self.page.url)
@@ -85,12 +92,19 @@ class Browser:
     def register(self, page, name, session):
         win = Window(page, name, session)
         self.windows[win.id] = win
-        page.on("framenavigated", lambda _: self.update())
+
+        def navigated(frame):
+            if frame == page.main_frame and win.pending_login and win.info()["origin"] != win.login_origin:
+                win.cancel_login()
+            self.update()
+
+        page.on("framenavigated", navigated)
         page.on("close", lambda: self.remove(win))
         self.update()
         return win
 
     def remove(self, win):
+        win.cancel_login()
         self.windows.pop(win.id, None)
         win.released.set()
         self.update()
@@ -201,6 +215,7 @@ class Browser:
         try:
             await asyncio.wait_for(win.released.wait(), 300)
         finally:
+            win.cancel_login()
             win.login = win.verification = False
             if not win.owner:
                 win.released.set()
@@ -320,6 +335,7 @@ class Browser:
             await asyncio.gather(state["task"], return_exceptions=True)
         for win in list(self.windows.values()):
             if win.owner is ws:
+                win.cancel_login()
                 # Never leave an unfinished password form accessible to the next viewer.
                 await win.page.close()
             elif (win.login or win.verification) and not self.viewers:
@@ -367,6 +383,7 @@ class Browser:
                     raise ValueError()
                 page = win.page
                 if op == "release":
+                    win.cancel_login()
                     if await page.locator('input[type=password]').evaluate_all("(els) => els.some(e => e.value)"):
                         await ws.send('{"browserError":"Sign in or clear the password field first."}')
                         return
@@ -384,34 +401,70 @@ class Browser:
                 elif op == "key" and data["key"] in ("Enter", "Backspace", "Tab"):
                     await page.keyboard.press(data["key"])
                 elif op == "login":
+                    win.cancel_login()
                     if data.get("entry"):
                         data = self.interactive.vault.get(data["entry"], data["origin"])
-                    if not await page.evaluate(FILL_LOGIN, data):
+                    result = await page.evaluate(FILL_LOGIN, data)
+                    if result == "username":
+                        win.login_origin = data["origin"]
+                        win.pending_login = asyncio.create_task(self.finish_login(win, ws, data))
+                        await ws.send('{"browserError":"Username filled in. Tap Next to fill in the password."}')
+                    elif not result:
                         await ws.send('{"browserError":"No matching form found. Sign in using the live browser."}')
-                    elif data.get("remember") is True and self.interactive:
-                        self.interactive.vault.save(data["origin"], data["user"], data["password"])
-                        await ws.send('{"browserError":"Login saved to the vault."}')
+                    else:
+                        await self.remember_login(ws, data)
         except Exception:
             await ws.send('{"browserError":"Browser action failed. Check the browser window and who has control."}')
 
+    async def remember_login(self, ws, data):
+        if data.get("remember") is True and self.interactive:
+            self.interactive.vault.save(data["origin"], data["user"], data["password"])
+            await ws.send('{"browserError":"Login saved to the vault."}')
 
-FILL_LOGIN = """({origin, user, password}) => {
+    async def finish_login(self, win, ws, data):
+        try:
+            await win.page.wait_for_selector('input[type=password]:visible:enabled:not([readonly])', timeout=90000)
+            async with win.lock:
+                if win.owner is not ws or not win.login or win.session != self.active:
+                    return
+                if await win.page.evaluate(FILL_LOGIN, dict(data, passwordOnly=True)):
+                    await self.remember_login(ws, data)
+                    return
+        except Exception:
+            pass
+        finally:
+            if win.pending_login is asyncio.current_task():
+                win.pending_login = None
+        if win.owner is ws and ws in self.viewers:
+            await ws.send('{"browserError":"Please finish signing in manually in the live browser."}')
+
+
+FILL_LOGIN = """({origin, user, password, passwordOnly}) => {
     if (location.protocol !== 'https:' || location.origin !== origin) return false;
-    const visible = e => e.getClientRects().length && !e.disabled && !e.readOnly;
+    const visible = e => e.checkVisibility({visibilityProperty:true, opacityProperty:true}) &&
+        e.offsetWidth && e.offsetHeight && !e.matches(':disabled') && !e.readOnly;
+    const safe = e => e.isConnected && visible(e) && location.origin === origin &&
+        (!e.form || new URL(e.form.action).origin === origin);
     const fields = [...document.querySelectorAll('input')].filter(visible);
     const passwords = fields.filter(e => e.type === 'password');
-    if (passwords.length !== 1) return false;
+    if (passwords.length > 1 || (passwordOnly && !passwords.length)) return false;
     const p = passwords[0];
-    if (p.form && new URL(p.form.action).origin !== origin) return false;
-    const u = fields.find(e => e.form === p.form && ['email','text','tel'].includes(e.type));
+    if (p && (!safe(p) || /new-password|one-time-code/.test(p.autocomplete) || (passwordOnly && p.value))) return false;
+    const candidates = fields.filter(e => (!p || e.form === p.form) &&
+        ['email','text','tel'].includes(e.type) && e.autocomplete !== 'one-time-code');
+    const named = candidates.filter(e => e.type === 'email' ||
+        /username|email|identifier|login|user/i.test([e.autocomplete, e.name, e.id].join(' ')));
+    const users = named.length ? named : candidates;
+    const u = users.length === 1 ? users[0] : null;
     const set = (e,v) => {
         Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,v);
         e.dispatchEvent(new Event('input',{bubbles:true}));
         e.dispatchEvent(new Event('change',{bubbles:true}));
     };
-    if (u) set(u,user);
-    if (!p.isConnected || p.type !== 'password' || location.origin !== origin ||
-        (p.form && new URL(p.form.action).origin !== origin)) return false;
+    if (!p && (!user || !u || !named.length || !safe(u))) return false;
+    if (!passwordOnly && u) set(u,user);
+    if (!p) return 'username';
+    if (!safe(p) || p.type !== 'password') return false;
     set(p,password);
     return true;
 }"""

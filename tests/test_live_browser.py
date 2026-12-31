@@ -5,13 +5,14 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 pytest.importorskip("playwright.async_api")
 pytest.importorskip("companion")
 from companion import Companion
+from companion.browser import Browser
 from pilot.app import PilotApp
 from pilot.config import Config
 
@@ -26,6 +27,80 @@ class Viewer:
             self.frames.put_nowait(value)
         else:
             self.events.append(json.loads(value))
+
+
+def test_split_login(tmp_path):
+    from playwright.async_api import async_playwright
+
+    async def run():
+        async with async_playwright() as engine:
+            if not Path(engine.chromium.executable_path).exists():
+                pytest.skip("Chromium is not installed")
+            browser = await engine.chromium.launch()
+            page = await browser.new_page()
+            viewer = Viewer()
+            vault = Mock()
+            live = Browser(tmp_path, SimpleNamespace(active=0, vault=vault))
+            win = live.register(page, "test", 0)
+            origin = "https://example.test"
+            credentials = dict(origin=origin, user="dummy", password="sample")
+            login = json.dumps(dict(op="login", id=win.id, remember=True, **credentials))
+            await page.route("**/*", lambda route: route.fulfill(content_type="text/html", body=(
+                '<input type=email id=identifierId><input type=password style="display:none">'
+                '<a href="/password">Weiter</a>' if route.request.url.endswith("/login")
+                else '<form><input type=password></form>')))
+            try:
+                win.login = True
+                await page.goto(origin + "/login")
+                await live.control(viewer, login)
+                assert await page.locator("#identifierId").input_value() == "dummy"
+                field = page.locator("[type=password]")
+                assert await field.input_value() == ""
+                vault.save.assert_not_called()
+                pending = win.pending_login
+                await page.click("a")
+                await asyncio.wait_for(pending, 5)
+                assert await field.input_value() == "sample"
+                assert win.owner is viewer and "sample" not in json.dumps(viewer.events)
+                vault.save.assert_called_once_with(origin, "dummy", "sample")
+
+                await page.set_content('<input autocomplete=username><input type=password hidden>')
+                vault.get.return_value = credentials
+                await live.control(viewer, json.dumps(dict(op="login", id=win.id, origin=origin, entry="saved")))
+                vault.get.assert_called_once_with("saved", origin)
+                pending = win.pending_login
+                await field.evaluate("e => e.hidden = false")
+                await asyncio.wait_for(pending, 5)
+                assert await field.input_value() == "sample"
+
+                await page.set_content('<form><input type=email><input type=password></form>')
+                await live.control(viewer, json.dumps(dict(op="login", id=win.id, **credentials)))
+                assert await page.locator("[type=email]").input_value() == "dummy"
+                assert await field.input_value() == "sample"
+
+                await page.goto(origin + "/login")
+                await live.control(viewer, login)
+                pending = win.pending_login
+                await page.set_content('<form action="https://other.test"><input type=password></form>')
+                await asyncio.wait_for(pending, 5)
+                assert await field.input_value() == ""
+                vault.save.assert_called_once()
+
+                await page.goto(origin + "/login")
+                await live.control(viewer, login)
+                assert win.pending_login
+                await page.goto("https://other.test/password")
+                assert win.pending_login is None and await field.input_value() == ""
+
+                await page.goto(origin + "/login")
+                await live.control(viewer, login)
+                await live.control(viewer, json.dumps(dict(op="release", id=win.id)))
+                assert win.pending_login is None and win.owner is None
+            finally:
+                await live.disconnect(viewer)
+                await browser.close()
+
+    asyncio.run(run())
 
 
 async def exercise(tmp_path, cli):

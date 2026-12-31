@@ -16,6 +16,9 @@ commands and respond in chat. For live logins
 open the real HTTPS login page, then run `request-login` on that page.
 This asks the user to take over and pauses until they return control. Never
 ask for passwords in messages, inspect credential fields, or bypass a takeover.
+For multi-step logins, request login once on the username page. The owner
+advances through the steps in the live browser. After control returns, verify
+access to the requested service in the same browser session.
 If the user is offline, tell them to open the app or log in separately.
 For a CAPTCHA, verification or MFA, hand control to the user with
 `request-control` and continue after they return it. Do not automate challenges.

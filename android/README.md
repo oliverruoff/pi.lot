@@ -193,6 +193,9 @@ service if its process is killed. Delivery at an exact time is not guaranteed.
 - With `request-login`, verify the exact HTTPS origin, fill the secure dialog
   and optionally select **Save in pi.lot vault**. Confirm the login in the
   browser. This flow keeps the password out of the model prompt and chat.
+  For separate username and password pages, tap **Next** in the live browser.
+  pi.lot waits up to 90 seconds for a password field in the same tab on the
+  same HTTPS origin. Finish sign-in and any verification before returning control.
   A matching account can be reused. Complex forms may need manual interaction.
 - **Password vault** requires device unlock. You can search, reveal, add,
   update and delete credentials. The vault locks when the app pauses or after

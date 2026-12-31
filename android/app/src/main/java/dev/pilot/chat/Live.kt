@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -23,8 +22,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.*
@@ -271,12 +268,13 @@ fun BrowserOverlay(top: Dp, bottom: Dp) {
 private fun ControlBar(w: WindowInfo) {
     var value by remember(w.id) { mutableStateOf("") }
     Row(Modifier.padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
-        OutlinedTextField(value, { value = it }, Modifier.weight(1f), singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            visualTransformation = PasswordVisualTransformation(), placeholder = { Text("Enter text") },
+        key(w.id) {
+            PasswordField(value, Modifier.weight(1f), label = null, placeholder = "Enter text",
             colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White,
                 focusedPlaceholderColor = Color(0xffc7dae3), unfocusedPlaceholderColor = Color(0xffc7dae3),
-                focusedBorderColor = Color(0xffffb571), cursorColor = Color(0xffffb571)))
+                focusedBorderColor = Color(0xffffb571), cursorColor = Color(0xffffb571),
+                focusedTrailingIconColor = Color.White, unfocusedTrailingIconColor = Color.White)) { value = it }
+        }
         IconButton({ Live.send("type", w.id, "text" to value); value = "" }) { Icon(Icons.Default.Keyboard, "Insert text") }
         IconButton({ Live.send("key", w.id, "key" to "Backspace") }) { Icon(Icons.Default.Backspace, "Backspace") }
         IconButton({ Live.send("key", w.id, "key" to "Enter") }) { Icon(Icons.Default.KeyboardReturn, "Enter") }
@@ -302,7 +300,7 @@ fun LoginDialog(w: WindowInfo, close: () -> Unit) {
         title = { Text("Sign in to the website") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(w.origin, fontSize = 16.sp)
-                Text("Check the address. Your server sends your credentials directly to this website. Confirm the sign-in yourself in the live browser.")
+                Text("Check the address. Your server sends your credentials directly to this website. If asked, tap Next in the live browser so pi.lot can fill in the password. Confirm the sign-in yourself.")
                 w.accounts.forEach { account ->
                     FilledTonalButton({
                         Live.select(w.id)

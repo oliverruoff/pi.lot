@@ -1168,6 +1168,9 @@ class ChatTest {
         rule.onNode(isToggleable()).assertIsOn()
         rule.onNodeWithText("Email or username").performTextInput("test@example.test")
         rule.onNodeWithText("Password").performTextInput("test-only")
+        rule.onNodeWithContentDescription("Show password").performClick()
+        rule.onNodeWithText("test-only").assertExists()
+        rule.onNodeWithContentDescription("Hide password").performClick()
         rule.onNodeWithText("Fill in").performClick()
         rule.runOnIdle {
             val sent = wire.sent.last()
