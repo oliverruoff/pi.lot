@@ -1,22 +1,25 @@
-# pi.lot for Android · 0.4.1 preview (version code 14)
+# pi.lot for Android · 0.4.2 preview (version code 15)
 
 The Android app connects directly to your pi.lot backend. No Telegram account,
 bot token or chat ID is needed.
 
 ## Install the app
 
-Choose the **0.4.1** download for your phone (Android 9 or later).
+Choose the **0.4.2** download for your phone (Android 9 or later).
 
 | Your installation | Download |
 |---|---|
-| New install or upgrading from 0.3.9 | [Download pi.lot 0.4.1](https://github.com/oliverruoff/pi.lot/raw/refs/heads/main/android/dist/pi.lot-0.4.1.apk) |
-| Upgrading from the 0.4.0 preview | [Download the 0.4.0-compatible update](https://github.com/oliverruoff/pi.lot/raw/refs/heads/main/android/dist/pi.lot-0.4.1-from-0.4.0.apk) |
+| New install, 0.3.9 or the standard 0.4.1 APK | [Download pi.lot 0.4.2](https://github.com/oliverruoff/pi.lot/raw/refs/heads/main/android/dist/pi.lot-0.4.2.apk) |
+| 0.4.0 or the 0.4.0-compatible 0.4.1 APK | [Download the 0.4.0-compatible update](https://github.com/oliverruoff/pi.lot/raw/refs/heads/main/android/dist/pi.lot-0.4.2-from-0.4.0.apk) |
 
 Open the APK and tap **Install** or **Update**. Both files contain the same
 app. The 0.4.0 preview used a different signing key, so Android requires
 the matching update. **Keep the existing app installed** to preserve your
 pairing and local history. If Android reports a signature conflict, check
 which APK you downloaded. [SHA-256 checksums](dist/SHA256SUMS)
+
+Update the pi.lot backend too for logins that ask for the username and password
+on separate pages.
 
 ### Build it yourself
 
