@@ -21,6 +21,7 @@ def parse(argv=None):
     send = commands.add_parser("gmail-send", allow_abbrev=False)
     for key in ("to", "subject", "body"):
         send.add_argument("--" + key, required=True)
+    send.add_argument("--cc", action="append", help="Repeat for each Cc recipient")
     send.add_argument("--confirmed", action="store_true", required=True)
     for action in ("calendar-list", "calendar-create", "calendar-update"):
         command = commands.add_parser(action, allow_abbrev=False)

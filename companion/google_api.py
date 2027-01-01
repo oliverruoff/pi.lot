@@ -95,7 +95,7 @@ def decode(body):
 
 
 async def message(client, mid, full=False):
-    headers = ["Subject", "From", "To", "Date"]
+    headers = ["Subject", "From", "To", "Cc", "Date"]
     params = {"format": "full"} if full else {"format": "metadata", "metadataHeaders": headers}
     msg = await request(client, f"{MAIL}/{segment(mid)}", params=params)
     payload = msg.get("payload", {})
@@ -137,6 +137,8 @@ async def gmail(client, args, limit):
     mail = EmailMessage(policy=SMTP)
     mail["From"], mail["Date"] = args["sender"], formatdate()
     mail["To"], mail["Subject"] = args["to"], args["subject"]
+    if cc := args.get("cc"):
+        mail["Cc"] = cc if isinstance(cc, str) else ", ".join(cc)
     mail.set_content(args["body"])
     raw = base64.urlsafe_b64encode(mail.as_bytes()).decode()
     sent = await request(client, MAIL + "/send", "POST", json={"raw": raw})
